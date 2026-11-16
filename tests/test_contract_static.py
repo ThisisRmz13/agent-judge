@@ -2,6 +2,7 @@ from pathlib import Path
 
 CONTRACT = Path(__file__).parents[1] / 'contracts' / 'agent_judge.py'
 RELAYER = Path(__file__).parents[1] / 'relayer' / 'server.js'
+PROVIDERS = Path(__file__).parents[1] / 'relayer' / 'providers.js'
 
 
 def read_contract():
@@ -42,9 +43,16 @@ def test_reputation_reconciles_after_verdict_change():
     assert 'accepted and not old_accepted' in src
 
 
-def test_live_relayer_has_real_upstream_adapter():
+def test_live_relayer_has_real_upstream_adapters():
     src = RELAYER.read_text()
-    assert 'api.binance.com/api/v3/ticker/price' in src
-    assert 'source: \'binance-spot\'' in src
+    providers = PROVIDERS.read_text()
+    for url in [
+        'api.coingecko.com/api/v3/simple/price',
+        'api.coincap.io/v2/assets',
+        'api.kraken.com/0/public/Ticker',
+    ]:
+        assert url in providers
     assert 'return json(res, 501' not in src
-    assert 'price_x1e6: Math.round(price * 1e6)' in src
+    assert 'price_x1e6: Math.round(price * 1e6)' in providers
+    assert 'dropped' in providers
+    assert 'liveQuote' in src
