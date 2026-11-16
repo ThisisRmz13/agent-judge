@@ -100,6 +100,7 @@ class AgentJudge(gl.Contract):
         self.task_answer[task_id] = answer_value
         self.task_status[task_id] = u8(2)  # ANSWERED
 
+    @gl.eq_principle.strict_eq
     def _quote_snapshot(self, pair: str, reference_value: str) -> str:
         url = self.relayer_url + "/quote?pair=" + pair + "&reference=" + reference_value
         response = gl.nondet.web.request(url, method="GET")
@@ -173,9 +174,7 @@ class AgentJudge(gl.Contract):
         reference = float(task["reference_value"])
         tolerance_bps = int(task["tolerance_bps"])
 
-        snapshot_json = gl.eq_principle.strict_eq(
-            lambda: self._quote_snapshot(pair, task["reference_value"])
-        )
+        snapshot_json = self._quote_snapshot(pair, task["reference_value"])
         quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
         live_price = quote["reference_price"]
         if live_price <= 0:

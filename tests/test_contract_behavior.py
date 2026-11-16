@@ -89,7 +89,11 @@ class _Nondet:
 class _EqPrinciple:
     @staticmethod
     def strict_eq(fn):
-        return fn()
+        # Works both as gl.eq_principle.strict_eq(fn) and as a decorator.
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapper
 
 
 class _Public:
