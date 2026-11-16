@@ -271,6 +271,35 @@ class AgentJudge(gl.Contract):
             self.forfeited_bonds = self.forfeited_bonds + bond
         return verdict_json
 
+    @gl.public.write
+    def attest_price(self, pair: str, claimed_value: str, tolerance_bps: u32) -> str:
+        """Attest a claimed price without creating a task or touching reputation.
+
+        A non-deterministic web fetch needs the equivalence-principle consensus
+        of a write method, so this is not a read-only method. Callers on other
+        contracts reach it with an emitted message, not a synchronous read.
+        """
+        if tolerance_bps == 0 or tolerance_bps > 1000:
+            raise gl.vm.UserError("tolerance_bps must be between 1 and 1000")
+        claimed = float(claimed_value)
+        if claimed <= 0:
+            raise gl.vm.UserError("claimed_value must be positive")
+
+        snapshot_json = self._quote_snapshot(pair, "0")
+        quote = self._reference_from_snapshot(snapshot_json, int(tolerance_bps))
+        reference_price = quote["reference_price"]
+        difference_bps = abs(claimed - reference_price) / reference_price * 10_000.0
+        return json.dumps({
+            "accepted": difference_bps <= int(tolerance_bps),
+            "claimed_value": claimed,
+            "reference_price": reference_price,
+            "median_price": quote["median_price"],
+            "difference_bps": difference_bps,
+            "spread_bps": quote["spread_bps"],
+            "sources_count": quote["sources_count"],
+            "dropped_sources": quote["dropped_sources"],
+        }, sort_keys=True)
+
     @gl.public.view
     def get_task(self, task_id: str) -> str:
         return json.dumps({

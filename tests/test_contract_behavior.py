@@ -539,3 +539,62 @@ def test_max_disputes_per_task_is_enforced():
 
     assert json.loads(contract.get_task(task_id))["disputes"] == 2
     assert dispute_error(contract, task_id) == "dispute limit reached"
+
+
+def test_attest_price_accepts_a_claim_within_tolerance():
+    set_quote(AGREEING)
+    contract = new_contract()
+
+    result = json.loads(contract.attest_price("ETH/USDC", "1906.94", 100))
+
+    assert result["accepted"] is True
+    assert result["reference_price"] == 1906.94
+    assert result["median_price"] == 1906.94
+    assert result["sources_count"] == 3
+    assert result["spread_bps"] == 0
+    assert result["difference_bps"] == 0
+
+
+def test_attest_price_rejects_a_claim_outside_tolerance():
+    set_quote(AGREEING)
+    contract = new_contract()
+
+    result = json.loads(contract.attest_price("ETH/USDC", "2500", 100))
+
+    assert result["accepted"] is False
+    assert result["difference_bps"] > 100
+
+
+def test_attest_price_requires_enough_sources():
+    set_quote([("coingecko", 1906940000)])
+    contract = new_contract()
+
+    try:
+        contract.attest_price("ETH/USDC", "1906.94", 100)
+        assert False, "attestation needs at least two sources"
+    except _FakeRuntime.vm.UserError as exc:
+        assert str(exc) == "insufficient sources"
+
+
+def test_attest_price_reuses_spread_cap():
+    set_quote([("kraken", 1900000000), ("coinbase", 1960000000)])
+    contract = new_contract()
+
+    try:
+        contract.attest_price("ETH/USDC", "1900", 100)
+        assert False, "a wide spread must block attestation"
+    except _FakeRuntime.vm.UserError as exc:
+        assert str(exc) == "spread too wide"
+
+
+def test_attest_price_does_not_touch_tasks_or_reputation():
+    set_quote(AGREEING)
+    contract = new_contract()
+
+    contract.attest_price("ETH/USDC", "1906.94", 100)
+
+    task = json.loads(contract.get_task("task-0"))
+    assert task["data"] == ""
+    assert task["verdict"] == "PENDING"
+    assert task["status"] == 0
+    assert contract.get_reputation("agent-a") == 0

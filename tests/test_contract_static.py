@@ -11,7 +11,7 @@ def read_contract():
 
 def test_required_public_api_and_real_relayer_config():
     src = read_contract()
-    for name in ['create_task', 'submit_answer', 'evaluate', 'dispute', 'get_task', 'get_reputation']:
+    for name in ['create_task', 'submit_answer', 'evaluate', 'dispute', 'attest_price', 'get_task', 'get_reputation']:
         assert f'def {name}(' in src
     assert 'relayer_url: str' in src
     assert 'agent-judge-relayer.example' not in src
@@ -91,3 +91,16 @@ def test_live_relayer_has_real_upstream_adapters():
     assert 'dropped' in providers
     assert 'return json(res, 501' not in server
     assert 'liveQuote' in server
+
+
+def test_attest_price_is_a_pure_attestation_helper():
+    src = read_contract()
+    body = src.split('def attest_price', 1)[1].split('@gl.public.view', 1)[0]
+    assert 'self._reference_from_snapshot' in body
+    assert 'self.task_data' not in body
+    assert 'self.task_verdict' not in body
+    assert 'self.reputation' not in body
+    assert '"accepted"' in body
+    assert '"reference_price"' in body
+    assert '"sources_count"' in body
+    assert '"spread_bps"' in body
