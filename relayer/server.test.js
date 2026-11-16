@@ -15,8 +15,9 @@ const FRESH = NOW - 5000;
 
 const ENV = {
   COINGECKO_API_URL: 'https://coingecko.test/api/v3/simple/price',
-  COINCAP_API_URL: 'https://coincap.test/v2/assets',
   KRAKEN_API_URL: 'https://kraken.test/0/public/Ticker',
+  COINBASE_API_URL: 'https://coinbase.test/v2/prices',
+  COINCAP_API_URL: 'https://coincap.test/v2/assets',
 };
 
 function fakeFetch(routes) {
@@ -41,12 +42,16 @@ const coingecko = (price, updatedAtSecond = Math.floor(FRESH / 1000)) => ({
   body: { ethereum: { usd: price, last_updated_at: updatedAtSecond } },
 });
 
-const coincap = (price, timestamp = FRESH) => ({
-  body: { data: { id: 'ethereum', priceUsd: String(price), timestamp: timestamp } },
-});
-
 const kraken = (price) => ({
   body: { error: [], result: { XETHZUSD: { c: [String(price), '0.016'] } } },
+});
+
+const coinbase = (price) => ({
+  body: { data: { amount: String(price), base: 'ETH', currency: 'USD' } },
+});
+
+const coincap = (price, timestamp = FRESH) => ({
+  body: { data: { id: 'ethereum', priceUsd: String(price), timestamp: timestamp } },
 });
 
 test('pair parsing separates base from quote', () => {
@@ -65,11 +70,12 @@ test('pair parsing separates base from quote', () => {
   assert.throws(() => splitPair(''), /pair is required/);
 });
 
-test('three agreeing providers produce the agreed median and zero spread', async () => {
+test('four agreeing providers produce the agreed median and zero spread', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1847.61),
-    'coincap.test': coincap('1847.61'),
     'kraken.test': kraken('1847.61'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': coincap('1847.61'),
   });
 
   const payload = await liveQuote({
@@ -82,23 +88,25 @@ test('three agreeing providers produce the agreed median and zero spread', async
 
   assert.equal(payload.pair, 'ETH/USDC');
   assert.equal(payload.mode, 'live');
-  assert.equal(payload.sources_count, 3);
+  assert.equal(payload.sources_count, 4);
   assert.equal(payload.sufficient, true);
   assert.deepEqual(
     payload.providers.map((quote) => quote.name),
-    ['coingecko', 'coincap', 'kraken'],
+    ['coingecko', 'kraken', 'coinbase', 'coincap'],
   );
   assert.equal(payload.median_price_x1e6, 1847610000);
   assert.equal(payload.spread_bps, 0);
   assert.deepEqual(payload.dropped_sources, []);
-  assert.equal(fetchImpl.calls.length, 3);
+  assert.equal(fetchImpl.calls.length, 4);
+  assert.ok(fetchImpl.calls.some((url) => url.endsWith('/ETH-USD/spot')));
 });
 
 test('an outlier widens the spread but does not move the median', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1845.98),
-    'coincap.test': coincap('1847.61'),
     'kraken.test': kraken('2400'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': coincap('1847.61'),
   });
 
   const payload = await liveQuote({
@@ -108,7 +116,7 @@ test('an outlier widens the spread but does not move the median', async () => {
     now: () => NOW,
   });
 
-  assert.equal(payload.sources_count, 3);
+  assert.equal(payload.sources_count, 4);
   assert.equal(payload.median_price_x1e6, 1847610000);
   assert.ok(
     payload.spread_bps > 2000 && payload.spread_bps < 3200,
@@ -116,11 +124,12 @@ test('an outlier widens the spread but does not move the median', async () => {
   );
 });
 
-test('a failing provider is dropped and the quote still succeeds', async () => {
+test('a failing fallback provider is dropped and the quote still succeeds', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1845.98),
-    'coincap.test': { throws: 'getaddrinfo ENOTFOUND coincap.test' },
     'kraken.test': kraken('1847.61'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': { throws: 'getaddrinfo ENOTFOUND coincap.test' },
   });
 
   const payload = await liveQuote({
@@ -130,20 +139,42 @@ test('a failing provider is dropped and the quote still succeeds', async () => {
     now: () => NOW,
   });
 
-  assert.equal(payload.sources_count, 2);
+  assert.equal(payload.sources_count, 3);
   assert.equal(payload.sufficient, true);
-  // Median of the two survivors: (1845.98 + 1847.61) / 2.
-  assert.equal(payload.median_price_x1e6, 1846795000);
+  assert.equal(payload.median_price_x1e6, 1847610000);
   assert.deepEqual(payload.dropped_sources, [
     { name: 'coincap', reason: 'request_failed' },
+  ]);
+});
+
+test('a coinbase outage still leaves three sources', async () => {
+  const fetchImpl = fakeFetch({
+    'coingecko.test': coingecko(1845.98),
+    'kraken.test': kraken('1847.61'),
+    'coinbase.test': { status: 503, body: {} },
+    'coincap.test': coincap('1847.61'),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    providers: defaultProviders(ENV),
+    fetchImpl: fetchImpl,
+    now: () => NOW,
+  });
+
+  assert.equal(payload.sources_count, 3);
+  assert.equal(payload.sufficient, true);
+  assert.deepEqual(payload.dropped_sources, [
+    { name: 'coinbase', reason: 'http_503' },
   ]);
 });
 
 test('a single surviving provider answers but flags insufficient sources', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1845.98),
-    'coincap.test': { throws: 'socket hang up' },
     'kraken.test': { status: 500, body: { error: 'upstream down' } },
+    'coinbase.test': { status: 503, body: {} },
+    'coincap.test': { throws: 'socket hang up' },
   });
 
   const payload = await liveQuote({
@@ -158,8 +189,9 @@ test('a single surviving provider answers but flags insufficient sources', async
   assert.equal(payload.min_sources, 2);
   assert.equal(payload.spread_bps, 0);
   assert.deepEqual(payload.dropped_sources, [
-    { name: 'coincap', reason: 'request_failed' },
     { name: 'kraken', reason: 'http_500' },
+    { name: 'coinbase', reason: 'http_503' },
+    { name: 'coincap', reason: 'request_failed' },
   ]);
 });
 
@@ -167,8 +199,9 @@ test('a stale provider is dropped', async () => {
   const staleSecond = Math.floor((NOW - 120000) / 1000);
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1845.98, staleSecond),
-    'coincap.test': coincap('1847.61'),
     'kraken.test': kraken('1847.61'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': coincap('1847.61'),
   });
 
   const payload = await liveQuote({
@@ -178,13 +211,13 @@ test('a stale provider is dropped', async () => {
     now: () => NOW,
   });
 
-  assert.equal(payload.sources_count, 2);
+  assert.equal(payload.sources_count, 3);
   assert.deepEqual(payload.dropped_sources, [
     { name: 'coingecko', reason: 'stale' },
   ]);
 });
 
-test('mock mode returns three identical fake providers', () => {
+test('mock mode returns four identical fake providers', () => {
   const payload = mockQuote({
     pair: 'ETH/USDC',
     reference: '3200',
@@ -193,7 +226,7 @@ test('mock mode returns three identical fake providers', () => {
   });
 
   assert.equal(payload.mode, 'mock');
-  assert.equal(payload.sources_count, 3);
+  assert.equal(payload.sources_count, 4);
   assert.equal(payload.sufficient, true);
   assert.equal(payload.median_price_x1e6, 3200000000);
   assert.equal(payload.spread_bps, 0);

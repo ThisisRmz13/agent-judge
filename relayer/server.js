@@ -23,7 +23,7 @@ app.get('/health', (_req, res) =>
     ok: true,
     mode: MODE,
     min_sources: MIN_SOURCES,
-    providers: ['coingecko', 'coincap', 'kraken'],
+    providers: ['coingecko', 'kraken', 'coinbase', 'coincap'],
   }),
 );
 

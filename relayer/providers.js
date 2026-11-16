@@ -5,7 +5,12 @@
 // Upstream shapes verified by probing the live endpoints on 2026-11-16:
 //   CoinGecko { "ethereum": { "usd": 1845.98, "last_updated_at": 1794840800 } }
 //   Kraken    { "error": [], "result": { "XETHZUSD": { "c": ["1852.67000", "0.016"] } } }
+//   Coinbase  { "data": { "amount": "1847.155", "base": "ETH", "currency": "USD" } }
 //   CoinCap   { "data": { "id": "ethereum", "priceUsd": "1847.61", "timestamp": 1794840800000 } }
+//
+// Provider order is CoinGecko, Kraken, Coinbase and then CoinCap as the fourth
+// fallback. Binance is deliberately absent: it rejects requests from US-region
+// cloud IPs such as Railway with a region error.
 //
 // CoinCap's api.coincap.io host did not resolve while this step was built, so
 // that provider is expected to be dropped until COINCAP_API_URL points at a
@@ -53,16 +58,25 @@ function coingeckoId(base) {
   return COINGECKO_IDS[base] || base.toLowerCase();
 }
 
+function usdEquivalent(quote) {
+  // Kraken lists ETHUSD and Coinbase quotes ETH-USD, so a USDC quote is treated
+  // as its USD peg equivalent to keep both sources usable for the demo pair.
+  return quote === 'USDC' ? 'USD' : quote;
+}
+
 function krakenPair(parts) {
-  // Kraken lists ETHUSD. A USDC quote is treated as its USD peg equivalent,
-  // which keeps the third source usable for the demo pair.
-  return parts.base + (parts.quote === 'USDC' ? 'USD' : parts.quote);
+  return parts.base + usdEquivalent(parts.quote);
+}
+
+function coinbasePair(parts) {
+  return parts.base + '-' + usdEquivalent(parts.quote);
 }
 
 function defaultProviders(env = process.env) {
   const coingeckoUrl = env.COINGECKO_API_URL || 'https://api.coingecko.com/api/v3/simple/price';
-  const coincapUrl = env.COINCAP_API_URL || 'https://api.coincap.io/v2/assets';
   const krakenUrl = env.KRAKEN_API_URL || 'https://api.kraken.com/0/public/Ticker';
+  const coinbaseUrl = env.COINBASE_API_URL || 'https://api.coinbase.com/v2/prices';
+  const coincapUrl = env.COINCAP_API_URL || 'https://api.coincap.io/v2/assets';
 
   return [
     {
@@ -83,18 +97,6 @@ function defaultProviders(env = process.env) {
       },
     },
     {
-      name: 'coincap',
-      url: (parts) => coincapUrl + '/' + encodeURIComponent(coingeckoId(parts.base)),
-      parse: (body, _parts, receivedAt) => {
-        const asset = (body && body.data) || {};
-        const stamp = Number(asset.timestamp);
-        return {
-          price: Number(asset.priceUsd),
-          timestampMs: Number.isFinite(stamp) ? stamp : receivedAt,
-        };
-      },
-    },
-    {
       name: 'kraken',
       url: (parts) => krakenUrl + '?pair=' + encodeURIComponent(krakenPair(parts)),
       parse: (body, _parts, receivedAt) => {
@@ -108,6 +110,27 @@ function defaultProviders(env = process.env) {
           return { price: NaN, timestampMs: receivedAt };
         }
         return { price: Number(ticker.c[0]), timestampMs: receivedAt };
+      },
+    },
+    {
+      name: 'coinbase',
+      url: (parts) => coinbaseUrl + '/' + encodeURIComponent(coinbasePair(parts)) + '/spot',
+      parse: (body, _parts, receivedAt) => {
+        const data = (body && body.data) || {};
+        // Coinbase's spot price carries no timestamp; the fetch time stands in.
+        return { price: Number(data.amount), timestampMs: receivedAt };
+      },
+    },
+    {
+      name: 'coincap',
+      url: (parts) => coincapUrl + '/' + encodeURIComponent(coingeckoId(parts.base)),
+      parse: (body, _parts, receivedAt) => {
+        const asset = (body && body.data) || {};
+        const stamp = Number(asset.timestamp);
+        return {
+          price: Number(asset.priceUsd),
+          timestampMs: Number.isFinite(stamp) ? stamp : receivedAt,
+        };
       },
     },
   ];
@@ -249,7 +272,7 @@ function mockQuote(options = {}) {
   } = options;
 
   const timestamp = new Date(now()).toISOString();
-  const quotes = ['coingecko', 'coincap', 'kraken'].map((name) => ({
+  const quotes = ['coingecko', 'kraken', 'coinbase', 'coincap'].map((name) => ({
     name: name,
     price_x1e6: mockPriceX1E6,
     timestamp: timestamp,
