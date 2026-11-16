@@ -1,9 +1,11 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
 from genlayer import *
+from datetime import datetime, timezone
 import json
 
 
 MIN_SOURCES = 2
+DEFAULT_MIN_DISPUTE_BOND = 10 ** 18  # 1 GEN, in wei
 
 
 def _median(values):
@@ -15,6 +17,11 @@ def _median(values):
     if size % 2 == 1:
         return ordered[middle]
     return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
+def _now_seconds():
+    """Deterministic transaction time: every validator sees the same value."""
+    return int(datetime.now(timezone.utc).timestamp())
 
 
 class AgentJudge(gl.Contract):
@@ -29,18 +36,37 @@ class AgentJudge(gl.Contract):
     reputation: TreeMap[str, u32]
     reputation_credited: TreeMap[str, bool]
     dispute_count: TreeMap[str, u32]
+    dispute_bonds: TreeMap[str, u256]
+    last_dispute_time: TreeMap[str, u64]
     task_nonce: u64
     relayer_url: str
     max_spread_bps: u32
+    min_dispute_bond: u256
+    dispute_cooldown_seconds: u64
+    max_disputes_per_task: u32
+    forfeited_bonds: u256
 
-    def __init__(self, relayer_url: str, max_spread_bps: u32 = 200):
+    def __init__(
+        self,
+        relayer_url: str,
+        max_spread_bps: u32 = 200,
+        min_dispute_bond: u256 = DEFAULT_MIN_DISPUTE_BOND,
+        dispute_cooldown_seconds: u64 = 60,
+        max_disputes_per_task: u32 = 3,
+    ):
         if relayer_url == "" or ".example" in relayer_url:
             raise gl.vm.UserError("a real relayer_url is required")
         if max_spread_bps < 1 or max_spread_bps > 10000:
             raise gl.vm.UserError("max_spread_bps must be between 1 and 10000")
+        if max_disputes_per_task < 1:
+            raise gl.vm.UserError("max_disputes_per_task must be at least 1")
         self.task_nonce = u64(0)
         self.relayer_url = relayer_url.rstrip("/")
         self.max_spread_bps = u32(max_spread_bps)
+        self.min_dispute_bond = u256(min_dispute_bond)
+        self.dispute_cooldown_seconds = u64(dispute_cooldown_seconds)
+        self.max_disputes_per_task = u32(max_disputes_per_task)
+        self.forfeited_bonds = u256(0)
 
     @gl.public.write
     def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32) -> str:
@@ -60,6 +86,8 @@ class AgentJudge(gl.Contract):
         self.task_verdict[task_id] = "PENDING"
         self.reputation_credited[task_id] = False
         self.dispute_count[task_id] = u32(0)
+        self.dispute_bonds[task_id] = u256(0)
+        self.last_dispute_time[task_id] = u64(0)
         return task_id
 
     @gl.public.write
@@ -197,17 +225,52 @@ class AgentJudge(gl.Contract):
             raise gl.vm.UserError("task must have a submitted answer")
         return self._evaluate(task_id, pair)
 
-    @gl.public.write
+    @gl.public.write.payable
     def dispute(self, task_id: str, pair: str) -> str:
         if self.task_creator.get(task_id, Address("0x0000000000000000000000000000000000000000")) != gl.message.sender_address:
             raise gl.vm.UserError("only the task creator can dispute")
         status = self.task_status.get(task_id, u8(0))
         if status != u8(3) and status != u8(4):
             raise gl.vm.UserError("only completed tasks can be disputed")
-        if self.dispute_count.get(task_id, u32(0)) != u32(0):
-            raise gl.vm.UserError("task has already been disputed")
-        self.dispute_count[task_id] = u32(1)
-        return self._evaluate(task_id, pair)
+
+        bond = gl.message.value
+        if bond < self.min_dispute_bond:
+            raise gl.vm.UserError("dispute bond is below the minimum")
+
+        count = int(self.dispute_count.get(task_id, u32(0)))
+        if count >= int(self.max_disputes_per_task):
+            raise gl.vm.UserError("dispute limit reached")
+
+        now = u64(_now_seconds())
+        last = int(self.last_dispute_time.get(task_id, u64(0)))
+        if last != 0 and int(now) - last < int(self.dispute_cooldown_seconds):
+            raise gl.vm.UserError("dispute cooldown has not elapsed")
+
+        old_verdict = self.task_verdict.get(task_id, "PENDING")
+        old_accepted = False
+        if old_verdict != "PENDING":
+            old_accepted = bool(json.loads(old_verdict).get("accepted", False))
+
+        # If the re-evaluation raises, the whole transaction reverts, so a
+        # rejected transaction never consumes a dispute or keeps the bond.
+        self.dispute_count[task_id] = u32(count + 1)
+        self.last_dispute_time[task_id] = now
+        self.dispute_bonds[task_id] = self.dispute_bonds.get(task_id, u256(0)) + bond
+
+        verdict_json = self._evaluate(task_id, pair)
+        new_accepted = bool(json.loads(verdict_json).get("accepted", False))
+
+        if new_accepted != old_accepted:
+            # The dispute changed the verdict: the bond is returned to the sender.
+            self.dispute_bonds[task_id] = self.dispute_bonds.get(task_id, u256(0)) - bond
+            if bond > u256(0):
+                gl.ContractAt(gl.message.sender_address).emit_transfer(value=bond)
+        else:
+            # The dispute did not change the verdict: the bond stays in the
+            # contract's own balance and is accounted for as forfeited. v2 does
+            # not forward forfeited bonds anywhere.
+            self.forfeited_bonds = self.forfeited_bonds + bond
+        return verdict_json
 
     @gl.public.view
     def get_task(self, task_id: str) -> str:
@@ -220,11 +283,21 @@ class AgentJudge(gl.Contract):
             "answer": self.task_answer.get(task_id, ""),
             "verdict": self.task_verdict.get(task_id, "PENDING"),
             "disputes": int(self.dispute_count.get(task_id, u32(0))),
+            "bond": int(self.dispute_bonds.get(task_id, u256(0))),
+            "last_dispute_time": int(self.last_dispute_time.get(task_id, u64(0))),
         }, sort_keys=True)
+
+    @gl.public.view
+    def get_forfeited_bonds(self) -> u256:
+        return self.forfeited_bonds
 
     @gl.public.view
     def get_max_spread_bps(self) -> u32:
         return self.max_spread_bps
+
+    @gl.public.view
+    def get_min_dispute_bond(self) -> u256:
+        return self.min_dispute_bond
 
     @gl.public.view
     def get_reputation(self, agent_label: str) -> u32:

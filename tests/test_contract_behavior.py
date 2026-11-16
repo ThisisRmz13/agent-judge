@@ -10,6 +10,11 @@ CONTRACT = Path(__file__).parents[1] / "contracts" / "agent_judge.py"
 
 RELAYER = "https://agentjudge.netlify.app"
 
+BOND = 10 ** 18
+NOW = 1800000000
+
+_LOADED = {}
+
 
 class _TreeMap(dict):
     pass
@@ -62,6 +67,12 @@ AGREEING = [
     ("coinbase", 1906940000),
 ]
 
+FLIPPED = [
+    ("coingecko", 2200000000),
+    ("kraken", 2200000000),
+    ("coinbase", 2200000000),
+]
+
 
 class _Web:
     response = _Response(quote_body(AGREEING))
@@ -86,6 +97,10 @@ class _Public:
         def __call__(self, fn):
             return fn
 
+        @property
+        def payable(self):
+            return self.__call__
+
     class _View:
         def __call__(self, fn):
             return fn
@@ -96,11 +111,20 @@ class _Public:
 
 class _Message:
     sender_address = _Address("creator")
+    value = 0
 
 
 class _VM:
     class UserError(Exception):
         pass
+
+
+class _TransferProxy:
+    def __init__(self, address):
+        self.address = address
+
+    def emit_transfer(self, value=None, on=None):
+        _FakeRuntime.transfers.append({"to": self.address, "value": int(value)})
 
 
 class _FakeRuntime:
@@ -112,12 +136,19 @@ class _FakeRuntime:
     u8 = staticmethod(int)
     u32 = staticmethod(int)
     u64 = staticmethod(int)
+    u256 = staticmethod(int)
 
     public = _Public()
     message = _Message()
     vm = _VM()
     nondet = _Nondet()
     eq_principle = _EqPrinciple()
+
+    transfers = []
+
+    @staticmethod
+    def ContractAt(address):
+        return _TransferProxy(address)
 
 
 def load_contract():
@@ -129,6 +160,8 @@ def load_contract():
     fake.u8 = int
     fake.u32 = int
     fake.u64 = int
+    fake.u256 = int
+    fake.ContractAt = _FakeRuntime.ContractAt
 
     sys.modules["genlayer"] = fake
 
@@ -140,6 +173,7 @@ def load_contract():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
+    _LOADED["module"] = module
     return _install_tree_map_runtime(module.AgentJudge)
 
 
@@ -171,12 +205,20 @@ def set_quote(providers, dropped=()):
     _Web.response = _Response(quote_body(providers, dropped))
 
 
-def new_contract(max_spread_bps=None):
+def set_now(seconds):
+    """Pin the contract's deterministic transaction clock."""
+    _LOADED["module"]._now_seconds = lambda: seconds
+
+
+def set_bond(value):
+    _FakeRuntime.message.value = value
+    _FakeRuntime.transfers = []
+
+
+def new_contract(**overrides):
     AgentJudge = load_contract()
     _FakeRuntime.message.sender_address = _Address("creator")
-    if max_spread_bps is None:
-        return AgentJudge(RELAYER)
-    return AgentJudge(RELAYER, max_spread_bps)
+    return AgentJudge(RELAYER, **overrides)
 
 
 def create_and_answer(contract, answer, agent="agent-a", tolerance=100):
@@ -192,6 +234,14 @@ def stored_verdict(contract, task_id):
 def expected_error(contract, task_id, pair="ETH/USDC"):
     try:
         contract.evaluate(task_id, pair)
+    except _FakeRuntime.vm.UserError as exc:
+        return str(exc)
+    return ""
+
+
+def dispute_error(contract, task_id, pair="ETH/USDC"):
+    try:
+        contract.dispute(task_id, pair)
     except _FakeRuntime.vm.UserError as exc:
         return str(exc)
     return ""
@@ -219,9 +269,10 @@ def test_scenario_wrong_answer_does_not_credit_reputation():
     assert contract.get_reputation("agent-b") == 0
 
 
-def test_scenario_dispute_requires_creator_and_is_one_shot():
+def test_scenario_dispute_requires_creator_and_respects_cooldown():
     set_quote(AGREEING)
     contract = new_contract()
+    set_now(NOW)
     task_id = create_and_answer(contract, "1906.94", "agent-c")
 
     contract.evaluate(task_id, "ETH/USDC")
@@ -239,6 +290,7 @@ def test_scenario_dispute_requires_creator_and_is_one_shot():
         assert str(exc) == "only the task creator can dispute"
 
     _FakeRuntime.message.sender_address = _Address("creator")
+    set_bond(BOND)
 
     contract.dispute(
         task_id,
@@ -251,26 +303,24 @@ def test_scenario_dispute_requires_creator_and_is_one_shot():
             "ETH/USDC",
         )
 
-        assert False, "duplicate dispute must fail"
+        assert False, "a second dispute inside the cooldown must fail"
 
     except _FakeRuntime.vm.UserError as exc:
-        assert str(exc) == "task has already been disputed"
+        assert str(exc) == "dispute cooldown has not elapsed"
 
 
 def test_scenario_verdict_reversal_removes_prior_reputation_credit():
     set_quote(AGREEING)
     contract = new_contract()
+    set_now(NOW)
     task_id = create_and_answer(contract, "1906.94", "agent-d")
 
     contract.evaluate(task_id, "ETH/USDC")
 
     assert contract.get_reputation("agent-d") == 1
 
-    set_quote([
-        ("coingecko", 2200000000),
-        ("kraken", 2200000000),
-        ("coinbase", 2200000000),
-    ])
+    set_quote(FLIPPED)
+    set_bond(BOND)
 
     contract.dispute(
         task_id,
@@ -382,7 +432,106 @@ def test_max_spread_bps_is_contract_state():
     assert stored_verdict(default_contract, default_id)["spread_bps"] > 100
     assert default_contract.get_max_spread_bps() == 200
 
-    strict_contract = new_contract(50)
+    strict_contract = new_contract(max_spread_bps=50)
     strict_id = create_and_answer(strict_contract, "1910")
     assert expected_error(strict_contract, strict_id) == "spread too wide"
     assert strict_contract.get_max_spread_bps() == 50
+
+
+def test_dispute_requires_a_minimum_bond():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_bond(0)
+
+    assert dispute_error(contract, task_id) == "dispute bond is below the minimum"
+    assert contract.get_min_dispute_bond() == BOND
+
+
+def test_dispute_with_too_small_bond_is_rejected():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_bond(BOND - 1)
+
+    assert dispute_error(contract, task_id) == "dispute bond is below the minimum"
+    assert contract.get_forfeited_bonds() == 0
+    assert _FakeRuntime.transfers == []
+
+
+def test_successful_dispute_refunds_the_bond():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_quote(FLIPPED)
+    set_bond(BOND)
+
+    contract.dispute(task_id, "ETH/USDC")
+
+    assert stored_verdict(contract, task_id)["accepted"] is False
+    assert _FakeRuntime.transfers == [{"to": _Address("creator"), "value": BOND}]
+    assert json.loads(contract.get_task(task_id))["bond"] == 0
+    assert contract.get_forfeited_bonds() == 0
+
+
+def test_failed_dispute_forfeits_the_bond():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_bond(BOND)
+
+    contract.dispute(task_id, "ETH/USDC")
+
+    assert stored_verdict(contract, task_id)["accepted"] is True
+    assert _FakeRuntime.transfers == []
+    assert json.loads(contract.get_task(task_id))["bond"] == BOND
+    assert contract.get_forfeited_bonds() == BOND
+
+
+def test_cooldown_blocks_a_second_dispute():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_bond(BOND)
+    contract.dispute(task_id, "ETH/USDC")
+
+    set_now(NOW + 10)
+    set_bond(BOND)
+
+    assert dispute_error(contract, task_id) == "dispute cooldown has not elapsed"
+
+    set_now(NOW + 61)
+    set_bond(BOND)
+
+    assert dispute_error(contract, task_id) == ""
+    assert json.loads(contract.get_task(task_id))["disputes"] == 2
+
+
+def test_max_disputes_per_task_is_enforced():
+    set_quote(AGREEING)
+    contract = new_contract(dispute_cooldown_seconds=0, max_disputes_per_task=2)
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id, "ETH/USDC")
+
+    set_bond(BOND)
+    contract.dispute(task_id, "ETH/USDC")
+    contract.dispute(task_id, "ETH/USDC")
+
+    assert json.loads(contract.get_task(task_id))["disputes"] == 2
+    assert dispute_error(contract, task_id) == "dispute limit reached"
