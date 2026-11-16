@@ -4,11 +4,15 @@ A GenLayer Intelligent Contract that evaluates agent answers against an external
 
 ## Live relayer
 
-The Railway relayer is deployed at:
+The relayer runs as a Netlify Function next to the frontend:
 
-`https://agent-judge-relayer-production.up.railway.app`
+- Site: `https://agentjudge.netlify.app`
+- Quote: `https://agentjudge.netlify.app/quote?pair=ETH/USDC&reference=1900`
+- Health: `https://agentjudge.netlify.app/health`
 
-Deploy the contract with that URL as the `relayer_url` constructor argument.
+`netlify.toml` maps `/quote` and `/health` to `netlify/functions/`, so the
+frontend and the relayer deploy together. Deploy the contract with
+`https://agentjudge.netlify.app` as the `relayer_url` constructor argument.
 
 ## Quality-bar mapping
 
@@ -22,7 +26,7 @@ The core evaluation path is implemented as a Python GenLayer Intelligent Contrac
 
 **3. Live or authoritative data path**
 
-The relayer provides the external quote boundary. Mock mode remains available for local development, while the deployed Railway service is configured for live mode.
+The relayer provides the external quote boundary. Mock mode remains available for local development, while the deployed Netlify Function serves live quotes.
 
 **4. Consensus-aware design**
 
@@ -63,14 +67,14 @@ npm install
 npm start
 ```
 
-The local default mode is mock. The Railway deployment is configured separately for the live adapter.
+The local default mode is mock. The Netlify Function runs the live adapter (`QUOTE_MODE=live`, the deployed default).
 
 ## GenLayer Studio
 
 Load `contracts/agent_judge.py` into Studio and deploy it with:
 
 ```text
-AgentJudge("https://agent-judge-relayer-production.up.railway.app")
+AgentJudge("https://agentjudge.netlify.app")
 ```
 
 Then exercise:

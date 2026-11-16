@@ -10,7 +10,7 @@
 //
 // Provider order is CoinGecko, Kraken, Coinbase and then CoinCap as the fourth
 // fallback. Binance is deliberately absent: it rejects requests from US-region
-// cloud IPs such as Railway with a region error.
+// cloud IPs such as Railway or AWS Lambda (where Netlify Functions run).
 //
 // CoinCap's api.coincap.io host did not resolve while this step was built, so
 // that provider is expected to be dropped until COINCAP_API_URL points at a

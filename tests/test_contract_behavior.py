@@ -128,7 +128,7 @@ def load_contract():
     return _install_tree_map_runtime(module.AgentJudge)
 
 
-RELAYER = "https://agent-judge-relayer-production.up.railway.app"
+RELAYER = "https://agentjudge.netlify.app"
 
 
 def test_scenario_accepted_answer_credits_reputation():

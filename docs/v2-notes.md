@@ -16,7 +16,9 @@ compared against a recorded starting point.
 
 ## Relayer
 
-- Production URL: `https://agent-judge-relayer-production.up.railway.app`
+- Hosting: Netlify Function of `https://agentjudge.netlify.app` (`/quote` and
+  `/health` via `netlify.toml`). The v1 relayer was deployed at
+  `https://agent-judge-relayer-production.up.railway.app`.
 - `QUOTE_MODE=mock` returns a fixed `MOCK_PRICE_X1E6`.
 - `QUOTE_MODE=live` queries Binance `api.binance.com/api/v3/ticker/price` only.
 - Response shape: `{ pair, reference, price_x1e6, source }`.
