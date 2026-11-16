@@ -3,6 +3,20 @@ from genlayer import *
 import json
 
 
+MIN_SOURCES = 2
+
+
+def _median(values):
+    ordered = sorted(values)
+    size = len(ordered)
+    if size == 0:
+        return 0.0
+    middle = size // 2
+    if size % 2 == 1:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+
 class AgentJudge(gl.Contract):
     """Trust-minimized judge for agent answers against relayed market data."""
 
@@ -17,12 +31,16 @@ class AgentJudge(gl.Contract):
     dispute_count: TreeMap[str, u32]
     task_nonce: u64
     relayer_url: str
+    max_spread_bps: u32
 
-    def __init__(self, relayer_url: str):
+    def __init__(self, relayer_url: str, max_spread_bps: u32 = 200):
         if relayer_url == "" or ".example" in relayer_url:
             raise gl.vm.UserError("a real relayer_url is required")
+        if max_spread_bps < 1 or max_spread_bps > 10000:
+            raise gl.vm.UserError("max_spread_bps must be between 1 and 10000")
         self.task_nonce = u64(0)
         self.relayer_url = relayer_url.rstrip("/")
+        self.max_spread_bps = u32(max_spread_bps)
 
     @gl.public.write
     def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32) -> str:
@@ -59,11 +77,67 @@ class AgentJudge(gl.Contract):
         response = gl.nondet.web.request(url, method="GET")
         body = response.body.decode("utf-8")
         data = json.loads(body)
+        providers = []
+        for item in data["providers"]:
+            providers.append([str(item["name"]), int(item["price_x1e6"])])
+        providers.sort()
+        dropped = []
+        for item in data.get("dropped_sources", []):
+            dropped.append(str(item["name"]))
+        dropped.sort()
+        # Provider clocks are excluded on purpose: they differ between validators
+        # and would make the equivalence comparison fail for honest nodes.
         return json.dumps({
             "pair": str(data["pair"]),
-            "price_x1e6": int(data["price_x1e6"]),
-            "source": str(data["source"]),
+            "providers": providers,
+            "dropped": dropped,
         }, sort_keys=True)
+
+    def _reference_from_snapshot(self, snapshot_json: str, tolerance_bps: int) -> dict:
+        snapshot = json.loads(snapshot_json)
+        providers = snapshot["providers"]
+        if len(providers) < MIN_SOURCES:
+            raise gl.vm.UserError("insufficient sources")
+        prices = []
+        for item in providers:
+            prices.append(float(item[1]) / 1_000_000.0)
+        median_price = _median(prices)
+        if median_price <= 0:
+            raise gl.vm.UserError("relayer returned an invalid price")
+
+        # A source further than twice the task tolerance from the median is an
+        # outlier and is removed before the spread is measured.
+        outlier_limit_bps = 2 * int(tolerance_bps)
+        agreeing = []
+        outliers = []
+        for item in providers:
+            price = float(item[1]) / 1_000_000.0
+            deviation_bps = abs(price - median_price) / median_price * 10_000.0
+            if deviation_bps > outlier_limit_bps:
+                outliers.append(str(item[0]))
+            else:
+                agreeing.append(price)
+        if len(agreeing) < MIN_SOURCES:
+            raise gl.vm.UserError("insufficient agreeing sources")
+
+        reference_price = _median(agreeing)
+        spread_bps = (max(agreeing) - min(agreeing)) / reference_price * 10_000.0
+        if spread_bps > float(self.max_spread_bps):
+            raise gl.vm.UserError("spread too wide")
+
+        dropped_sources = []
+        for name in sorted(outliers):
+            dropped_sources.append({"name": name, "reason": "outlier"})
+        for name in snapshot.get("dropped", []):
+            dropped_sources.append({"name": name, "reason": "provider_dropped"})
+        return {
+            "reference_price": reference_price,
+            "median_price": median_price,
+            "spread_bps": spread_bps,
+            "sources_count": len(prices),
+            "agreeing_count": len(agreeing),
+            "dropped_sources": dropped_sources,
+        }
 
     def _evaluate(self, task_id: str, pair: str) -> str:
         task = json.loads(self.task_data[task_id])
@@ -74,8 +148,8 @@ class AgentJudge(gl.Contract):
         snapshot_json = gl.eq_principle.strict_eq(
             lambda: self._quote_snapshot(pair, task["reference_value"])
         )
-        snapshot = json.loads(snapshot_json)
-        live_price = float(snapshot["price_x1e6"]) / 1_000_000.0
+        quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
+        live_price = quote["reference_price"]
         if live_price <= 0:
             raise gl.vm.UserError("relayer returned an invalid price")
 
@@ -91,11 +165,16 @@ class AgentJudge(gl.Contract):
             "accepted": accepted,
             "answer": answer,
             "live_price": live_price,
+            "median_price": quote["median_price"],
             "reference_value": reference,
             "difference_bps": diff_bps,
             "reference_difference_bps": reference_check_bps,
             "tolerance_bps": tolerance_bps,
-            "source": snapshot["source"],
+            "sources_count": quote["sources_count"],
+            "agreeing_count": quote["agreeing_count"],
+            "spread_bps": quote["spread_bps"],
+            "max_spread_bps": int(self.max_spread_bps),
+            "dropped_sources": quote["dropped_sources"],
             "disputed": int(self.dispute_count.get(task_id, u32(0))) > 0,
         }
         self.task_verdict[task_id] = json.dumps(verdict, sort_keys=True)
@@ -142,6 +221,10 @@ class AgentJudge(gl.Contract):
             "verdict": self.task_verdict.get(task_id, "PENDING"),
             "disputes": int(self.dispute_count.get(task_id, u32(0))),
         }, sort_keys=True)
+
+    @gl.public.view
+    def get_max_spread_bps(self) -> u32:
+        return self.max_spread_bps
 
     @gl.public.view
     def get_reputation(self, agent_label: str) -> u32:

@@ -8,6 +8,8 @@ from typing import get_origin
 
 CONTRACT = Path(__file__).parents[1] / "contracts" / "agent_judge.py"
 
+RELAYER = "https://agentjudge.netlify.app"
+
 
 class _TreeMap(dict):
     pass
@@ -22,10 +24,47 @@ class _Response:
         self.body = body.encode("utf-8")
 
 
+def quote_body(providers, dropped=()):
+    """Build the relayer's multi-source /quote payload."""
+    entries = [
+        {
+            "name": name,
+            "price_x1e6": price,
+            "timestamp": "2026-11-16T00:00:00.000Z",
+        }
+        for name, price in providers
+    ]
+    prices = sorted(price for _, price in providers)
+    median = 0
+    if prices:
+        middle = len(prices) // 2
+        if len(prices) % 2 == 1:
+            median = prices[middle]
+        else:
+            median = (prices[middle - 1] + prices[middle]) // 2
+    return json.dumps({
+        "pair": "ETH/USDC",
+        "reference": "1906.94",
+        "mode": "live",
+        "providers": entries,
+        "median_price_x1e6": median,
+        "spread_bps": 0,
+        "sources_count": len(entries),
+        "min_sources": 2,
+        "sufficient": len(entries) >= 2,
+        "dropped_sources": [{"name": name, "reason": reason} for name, reason in dropped],
+    })
+
+
+AGREEING = [
+    ("coingecko", 1906940000),
+    ("kraken", 1906940000),
+    ("coinbase", 1906940000),
+]
+
+
 class _Web:
-    response = _Response(
-        '{"pair":"ETH/USDC","price_x1e6":1906940000,"source":"binance-spot"}'
-    )
+    response = _Response(quote_body(AGREEING))
 
     @staticmethod
     def request(url, method="GET"):
@@ -81,6 +120,29 @@ class _FakeRuntime:
     eq_principle = _EqPrinciple()
 
 
+def load_contract():
+    fake = types.ModuleType("genlayer")
+
+    fake.gl = _FakeRuntime
+    fake.TreeMap = _TreeMap
+    fake.Address = _Address
+    fake.u8 = int
+    fake.u32 = int
+    fake.u64 = int
+
+    sys.modules["genlayer"] = fake
+
+    spec = importlib.util.spec_from_file_location(
+        "agent_judge_under_test",
+        CONTRACT,
+    )
+
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    return _install_tree_map_runtime(module.AgentJudge)
+
+
 def _tree_map_fields(cls):
     annotations = {}
     for base in reversed(cls.__mro__):
@@ -105,111 +167,64 @@ def _install_tree_map_runtime(cls):
     return cls
 
 
-def load_contract():
-    fake = types.ModuleType("genlayer")
-
-    fake.gl = _FakeRuntime
-    fake.TreeMap = _TreeMap
-    fake.Address = _Address
-    fake.u8 = int
-    fake.u32 = int
-    fake.u64 = int
-
-    sys.modules["genlayer"] = fake
-
-    spec = importlib.util.spec_from_file_location(
-        "agent_judge_under_test",
-        CONTRACT,
-    )
-
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    return _install_tree_map_runtime(module.AgentJudge)
+def set_quote(providers, dropped=()):
+    _Web.response = _Response(quote_body(providers, dropped))
 
 
-RELAYER = "https://agentjudge.netlify.app"
+def new_contract(max_spread_bps=None):
+    AgentJudge = load_contract()
+    _FakeRuntime.message.sender_address = _Address("creator")
+    if max_spread_bps is None:
+        return AgentJudge(RELAYER)
+    return AgentJudge(RELAYER, max_spread_bps)
+
+
+def create_and_answer(contract, answer, agent="agent-a", tolerance=100):
+    task_id = contract.create_task("ETH price", "1906.94", tolerance)
+    contract.submit_answer(task_id, answer, agent)
+    return task_id
+
+
+def stored_verdict(contract, task_id):
+    return json.loads(json.loads(contract.get_task(task_id))["verdict"])
+
+
+def expected_error(contract, task_id, pair="ETH/USDC"):
+    try:
+        contract.evaluate(task_id, pair)
+    except _FakeRuntime.vm.UserError as exc:
+        return str(exc)
+    return ""
 
 
 def test_scenario_accepted_answer_credits_reputation():
-    AgentJudge = load_contract()
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
 
-    _FakeRuntime.message.sender_address = _Address("creator")
-
-    contract = AgentJudge(RELAYER)
-
-    task_id = contract.create_task(
-        "ETH price",
-        "1906.94",
-        100,
-    )
-
-    contract.submit_answer(
-        task_id,
-        "1906.94",
-        "agent-a",
-    )
-
-    verdict = contract.evaluate(
-        task_id,
-        "ETH/USDC",
-    )
+    verdict = contract.evaluate(task_id, "ETH/USDC")
 
     assert '"accepted": true' in verdict
     assert contract.get_reputation("agent-a") == 1
 
 
 def test_scenario_wrong_answer_does_not_credit_reputation():
-    AgentJudge = load_contract()
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "2500", "agent-b")
 
-    _FakeRuntime.message.sender_address = _Address("creator")
-
-    contract = AgentJudge(RELAYER)
-
-    task_id = contract.create_task(
-        "ETH price",
-        "1906.94",
-        100,
-    )
-
-    contract.submit_answer(
-        task_id,
-        "2500",
-        "agent-b",
-    )
-
-    verdict = contract.evaluate(
-        task_id,
-        "ETH/USDC",
-    )
+    verdict = contract.evaluate(task_id, "ETH/USDC")
 
     assert '"accepted": false' in verdict
     assert contract.get_reputation("agent-b") == 0
 
 
 def test_scenario_dispute_requires_creator_and_is_one_shot():
-    AgentJudge = load_contract()
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94", "agent-c")
 
-    _FakeRuntime.message.sender_address = _Address("creator")
-
-    contract = AgentJudge(RELAYER)
-
-    task_id = contract.create_task(
-        "ETH price",
-        "1906.94",
-        100,
-    )
-
-    contract.submit_answer(
-        task_id,
-        "1906.94",
-        "agent-c",
-    )
-
-    contract.evaluate(
-        task_id,
-        "ETH/USDC",
-    )
+    contract.evaluate(task_id, "ETH/USDC")
 
     _FakeRuntime.message.sender_address = _Address("attacker")
 
@@ -243,34 +258,19 @@ def test_scenario_dispute_requires_creator_and_is_one_shot():
 
 
 def test_scenario_verdict_reversal_removes_prior_reputation_credit():
-    AgentJudge = load_contract()
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94", "agent-d")
 
-    _FakeRuntime.message.sender_address = _Address("creator")
-
-    contract = AgentJudge(RELAYER)
-
-    task_id = contract.create_task(
-        "ETH price",
-        "1906.94",
-        100,
-    )
-
-    contract.submit_answer(
-        task_id,
-        "1906.94",
-        "agent-d",
-    )
-
-    contract.evaluate(
-        task_id,
-        "ETH/USDC",
-    )
+    contract.evaluate(task_id, "ETH/USDC")
 
     assert contract.get_reputation("agent-d") == 1
 
-    _Web.response = _Response(
-        '{"pair":"ETH/USDC","price_x1e6":2200000000,"source":"binance-spot"}'
-    )
+    set_quote([
+        ("coingecko", 2200000000),
+        ("kraken", 2200000000),
+        ("coinbase", 2200000000),
+    ])
 
     contract.dispute(
         task_id,
@@ -278,8 +278,111 @@ def test_scenario_verdict_reversal_removes_prior_reputation_credit():
     )
 
     assert contract.get_reputation("agent-d") == 0
+    assert stored_verdict(contract, task_id)["accepted"] is False
 
-    stored = json.loads(contract.get_task(task_id))
-    stored_verdict = json.loads(stored["verdict"])
 
-    assert stored_verdict["accepted"] is False
+def test_three_agreeing_sources_are_accepted_with_zero_spread():
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    contract.evaluate(task_id, "ETH/USDC")
+    verdict = stored_verdict(contract, task_id)
+
+    assert verdict["accepted"] is True
+    assert verdict["sources_count"] == 3
+    assert verdict["agreeing_count"] == 3
+    assert verdict["spread_bps"] == 0
+    assert verdict["median_price"] == 1906.94
+    assert verdict["live_price"] == 1906.94
+    assert verdict["max_spread_bps"] == 200
+    assert verdict["dropped_sources"] == []
+
+
+def test_single_source_is_rejected_as_insufficient():
+    set_quote([("coingecko", 1906940000)])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id) == "insufficient sources"
+    assert json.loads(contract.get_task(task_id))["verdict"] == "PENDING"
+
+
+def test_outlier_is_dropped_before_spread_is_computed():
+    set_quote([
+        ("coingecko", 2400000000),
+        ("kraken", 1906940000),
+        ("coinbase", 1907000000),
+    ])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    contract.evaluate(task_id, "ETH/USDC")
+    verdict = stored_verdict(contract, task_id)
+
+    # Raw min/max across all three sources would be ~2500 bps and would breach
+    # the 200 bps cap; the spread must be measured on the agreeing set only.
+    assert verdict["accepted"] is True
+    assert verdict["sources_count"] == 3
+    assert verdict["agreeing_count"] == 2
+    assert verdict["spread_bps"] < 5
+    assert verdict["median_price"] == 1907.0
+    assert {"name": "coingecko", "reason": "outlier"} in verdict["dropped_sources"]
+
+
+def test_wide_spread_is_rejected():
+    set_quote([("kraken", 1900000000), ("coinbase", 1960000000)])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1900")
+
+    assert expected_error(contract, task_id) == "spread too wide"
+
+
+def test_stale_source_drop_leaves_insufficient_sources():
+    set_quote([("coinbase", 1906940000)], dropped=[("coingecko", "stale")])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id) == "insufficient sources"
+
+
+def test_outlier_removal_leaving_one_source_is_rejected():
+    set_quote([
+        ("coingecko", 1900000000),
+        ("kraken", 3000000000),
+        ("coinbase", 3100000000),
+    ])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "3000")
+
+    assert expected_error(contract, task_id) == "insufficient agreeing sources"
+
+
+def test_answer_just_inside_and_just_outside_tolerance():
+    set_quote(AGREEING)
+
+    inside = new_contract()
+    inside_id = create_and_answer(inside, "{:.6f}".format(1906.94 * 1.0099))
+    inside.evaluate(inside_id, "ETH/USDC")
+    assert stored_verdict(inside, inside_id)["accepted"] is True
+
+    outside = new_contract()
+    outside_id = create_and_answer(outside, "{:.6f}".format(1906.94 * 1.0101))
+    outside.evaluate(outside_id, "ETH/USDC")
+    assert stored_verdict(outside, outside_id)["accepted"] is False
+
+
+def test_max_spread_bps_is_contract_state():
+    set_quote([("kraken", 1900000000), ("coinbase", 1920000000)])
+
+    default_contract = new_contract()
+    default_id = create_and_answer(default_contract, "1910")
+    default_contract.evaluate(default_id, "ETH/USDC")
+    assert stored_verdict(default_contract, default_id)["accepted"] is True
+    assert stored_verdict(default_contract, default_id)["spread_bps"] > 100
+    assert default_contract.get_max_spread_bps() == 200
+
+    strict_contract = new_contract(50)
+    strict_id = create_and_answer(strict_contract, "1910")
+    assert expected_error(strict_contract, strict_id) == "spread too wide"
+    assert strict_contract.get_max_spread_bps() == 50
