@@ -92,19 +92,25 @@ def test_snapshot_parses_multi_source_payload_without_clocks():
 def test_live_relayer_has_real_upstream_adapters():
     server = RELAYER.read_text()
     providers = PROVIDERS.read_text()
+    # Active providers: kraken, bybit, okx.
     for url in [
-        'www.okx.com/api/v5/market/ticker',
+        'api.kraken.com/0/public/Ticker',
         'api.bybit.com/v5/market/tickers',
-        'www.bitstamp.net/api/v2/ticker',
-        'api.exchange.coinbase.com',
+        'www.okx.com/api/v5/market/ticker',
     ]:
-        assert url in providers
+        assert url in providers, f'expected URL not found: {url}'
+    # Disabled-by-default providers must still have parsers in providers.js.
+    assert 'www.bitstamp.net/api/v2/ticker' in providers
+    assert 'api.exchange.coinbase.com' in providers
+    # They must be behind env flags.
+    assert 'ENABLE_BITSTAMP' in providers
+    assert 'ENABLE_COINBASE_EXCHANGE' in providers
     assert 'price_x1e6: Math.round(price * 1e6)' in providers
     assert 'dropped' in providers
     assert 'return json(res, 501' not in server
     assert 'liveQuote' in server
     # Removed on purpose: CoinGecko blocks Worker egress, CoinCap has no DNS and
-    # the Coinbase v2 spot API only answers USD markets.
+    # the Coinbase v2 spot API answers USD markets only.
     assert 'https://api.coingecko.com' not in providers
     assert 'https://api.coincap.io' not in providers
     assert 'https://api.coinbase.com/v2/prices' not in providers

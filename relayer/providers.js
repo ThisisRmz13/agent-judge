@@ -1,41 +1,58 @@
 // Multi-provider spot quote collection for the AgentJudge relayer.
 //
-// Every provider below quotes ETH/USDC natively, because two sources must agree
-// before the contract accepts a quote:
-//   okx               GET /api/v5/market/ticker?instId=ETH-USDC
-//                     -> { code: "0", data: [{ instId, last, ts, ... }] }
-//                        last = last traded price, ts = ms (OKX docs: Ticker)
-//   bybit             GET /v5/market/tickers?category=spot&symbol=ETHUSDC
-//                     -> { retCode: 0, result: { list: [{ symbol, lastPrice }] }, time: ms }
-//                        the spot list entries do not document a per-item time,
-//                        so the response-level `time` (ms) is the exchange clock
-//   bitstamp          GET /api/v2/ticker/ethusdc/
-//                     -> { last, timestamp: unix seconds, market_type: "SPOT" }
-//                        the payload carries no symbol, so the pair is fixed by
-//                        the request path and cannot be cross-checked
-//   coinbase-exchange GET /products/ETH-USDC/ticker (needs a User-Agent)
-//                     -> { price, time: ISO-8601, ... }
+// Active providers (all quote ETH/USDC natively; two must agree before the
+// contract accepts a quote):
 //
-// The four shapes were checked against the official docs and against live
-// responses on 2026-11-17. Coinbase Exchange answered "Not allowed for delisted
-// products" for ETH-USDC from a normal client, so that provider is expected to
-// be dropped; the drop reason is reported instead of hidden.
+//   kraken  GET /0/public/Ticker?pair=ETHUSDC
+//           -> { error: [], result: { XETHZUSDC: { c: ["price", "lotvol"], ... } } }
+//              Kraken returns the internal pair key (XETHZUSDC) which may differ
+//              from the query string (ETHUSDC). The parser reads the first key in
+//              result[]. Price: result[key].c[0] (string). No per-tick timestamp;
+//              fetch time is used. (Kraken REST API docs: Get Ticker Information)
 //
-// Removed on purpose:
-//   CoinGecko - returns 403 to Cloudflare Worker egress.
-//   CoinCap   - api.coincap.io no longer resolves (DNS).
-//   Coinbase v2 spot prices - USD markets only, so it cannot answer ETH/USDC.
-//     That limitation stands; use the Coinbase Exchange endpoint instead.
+//   bybit   GET /v5/market/tickers?category=spot&symbol=ETHUSDC
+//           -> { retCode: 0, result: { list: [{ symbol, lastPrice }] }, time: ms }
+//              Per-item time is undocumented for spot, so the response-level
+//              `time` (ms) is used as the exchange clock.
 //
-// A dropped provider never fails the request: the median and spread are computed
-// from the remaining sources and every drop keeps its reason.
+//   okx     GET /api/v5/market/ticker?instId=ETH-USDC
+//           -> { code: "0", data: [{ instId, last, ts, ... }] }
+//              last = last-trade price (string), ts = ms epoch (OKX docs: Ticker).
+//              OKX may return 429 from shared Cloudflare egress IPs.  One retry
+//              is made after a short random delay (150-300 ms); if it still fails
+//              the source is dropped with reason `http_429`.
+//
+// Disabled by default (parsers kept; enable with env flags):
+//
+//   bitstamp (ENABLE_BITSTAMP=1):
+//              `last` is the last-trade price, which can be arbitrarily stale on
+//              illiquid markets. The response `timestamp` is the HTTP response
+//              time, NOT the trade time, so a stale price arrives with a fresh
+//              timestamp and silently passes the age gate.
+//              Removed: stale price with fresh timestamp.
+//
+//   coinbase-exchange (ENABLE_COINBASE_EXCHANGE=1):
+//              ETH-USDC was delisted. Endpoint returns HTTP 400 "Not allowed for
+//              delisted products". Removed: delisted pair.
+//
+// Removed entirely (no env flag):
+//   CoinGecko - 403 from Cloudflare Worker egress.
+//   CoinCap   - api.coincap.io no longer resolves (DNS NXDOMAIN).
+//   Coinbase v2 spot - USD markets only; cannot answer ETH/USDC.
+//
+// Limitations (documented honestly):
+//   - The quote timestamp is the response/fetch time, not the last-trade time.
+//     An illiquid market can return a stale price with a fresh timestamp.
+//   - Bybit may block requests from some colos (geo-dependent); with kraken
+//     and okx still active the min-sources gate of 2 remains reachable.
+//   - OKX rate-limits shared Cloudflare IPs; one retry is built in.
+//   - The in-isolate cache is not visible across Worker requests on *.workers.dev.
 //
 // This module is shared by the Cloudflare Worker, the local Node server and the
-// tests, so it never reads process.env at import time. Settings arrive through
-// options.env. The Cache API does not work on *.workers.dev, so caching is a
-// best-effort in-isolate Map in worker.js, not a guarantee.
+// tests. It never reads process.env at import time; settings arrive via options.env.
 
-export const PROVIDER_ORDER = ['okx', 'bybit', 'bitstamp', 'coinbase-exchange'];
+// The three active providers. mockQuote and /health read this list.
+export const PROVIDER_ORDER = ['kraken', 'bybit', 'okx'];
 
 export const DEFAULTS = {
   maxAgeMs: 60000,
@@ -101,29 +118,41 @@ export function splitPair(pair) {
 }
 
 export function providerDefinitions(env = {}) {
-  const okxUrl = env.OKX_API_URL || 'https://www.okx.com/api/v5/market/ticker';
+  const krakenUrl = env.KRAKEN_API_URL || 'https://api.kraken.com/0/public/Ticker';
   const bybitUrl = env.BYBIT_API_URL || 'https://api.bybit.com/v5/market/tickers';
+  const okxUrl = env.OKX_API_URL || 'https://www.okx.com/api/v5/market/ticker';
   const bitstampUrl = env.BITSTAMP_API_URL || 'https://www.bitstamp.net/api/v2/ticker';
   const coinbaseExchangeUrl =
     env.COINBASE_EXCHANGE_API_URL || 'https://api.exchange.coinbase.com';
 
-  return [
+  // Active providers: kraken, bybit, okx.
+  const active = [
     {
-      name: 'okx',
+      name: 'kraken',
+      // Kraken uses internal asset names; query with ETHUSDC and accept any result
+      // key (e.g. XETHZUSDC). Official docs: GET /0/public/Ticker?pair=<symbol>.
+      // Response: { error: [], result: { <key>: { c: ["price", "lotvol"], ... } } }
+      // No per-tick timestamp: fetch time is used instead.
       url: (parts) =>
-        okxUrl + '?instId=' + encodeURIComponent(parts.base + '-' + parts.quote),
-      parse: (body, parts) => {
-        if (!body || body.code !== '0' || !Array.isArray(body.data) || body.data.length === 0) {
+        krakenUrl + '?pair=' + encodeURIComponent(parts.base + parts.quote),
+      parse: (body, _parts, receivedAt) => {
+        if (
+          !body ||
+          !Array.isArray(body.error) ||
+          body.error.length !== 0 ||
+          !body.result ||
+          typeof body.result !== 'object'
+        ) {
           throw providerError('malformed_response');
         }
-        const entry = body.data[0];
-        if (String(entry.instId || '').toUpperCase() !== (parts.base + '-' + parts.quote)) {
-          throw providerError('wrong_pair');
+        const keys = Object.keys(body.result);
+        if (keys.length === 0) throw providerError('malformed_response');
+        const ticker = body.result[keys[0]];
+        if (!ticker || !Array.isArray(ticker.c) || ticker.c.length < 1) {
+          throw providerError('malformed_response');
         }
-        return {
-          price: positivePrice(entry.last),
-          timestampMs: positiveTimestamp(entry.ts),
-        };
+        // Kraken carries no trade timestamp; use fetch time so age = ~0.
+        return { price: positivePrice(ticker.c[0]), timestampMs: receivedAt };
       },
     },
     {
@@ -151,48 +180,91 @@ export function providerDefinitions(env = {}) {
       },
     },
     {
-      name: 'bitstamp',
+      name: 'okx',
+      // May 429 on shared Cloudflare egress IPs. collectProviderQuotes handles
+      // one retry (injectable sleep) then drops with reason http_429.
       url: (parts) =>
-        bitstampUrl +
-        '/' +
-        encodeURIComponent((parts.base + parts.quote).toLowerCase()) +
-        '/',
-      parse: (body) => {
-        if (!body || (body.market_type && body.market_type !== 'SPOT')) {
+        okxUrl + '?instId=' + encodeURIComponent(parts.base + '-' + parts.quote),
+      parse: (body, parts) => {
+        if (!body || body.code !== '0' || !Array.isArray(body.data) || body.data.length === 0) {
           throw providerError('malformed_response');
         }
-        const seconds = Number(body.timestamp);
-        if (!Number.isFinite(seconds) || seconds <= 0) {
-          throw providerError('malformed_response');
+        const entry = body.data[0];
+        if (String(entry.instId || '').toUpperCase() !== (parts.base + '-' + parts.quote)) {
+          throw providerError('wrong_pair');
         }
-        return { price: positivePrice(body.last), timestampMs: seconds * 1000 };
-      },
-    },
-    {
-      name: 'coinbase-exchange',
-      headers: { 'user-agent': 'agent-judge-relayer/2.0' },
-      url: (parts) =>
-        coinbaseExchangeUrl +
-        '/products/' +
-        encodeURIComponent(parts.base + '-' + parts.quote) +
-        '/ticker',
-      parse: (body) => {
-        if (!body || body.price === undefined || body.time === undefined) {
-          throw providerError('malformed_response');
-        }
-        const timestampMs = Date.parse(String(body.time));
-        if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
-          throw providerError('malformed_response');
-        }
-        return { price: positivePrice(body.price), timestampMs: timestampMs };
+        return {
+          price: positivePrice(entry.last),
+          timestampMs: positiveTimestamp(entry.ts),
+        };
       },
     },
   ];
+
+  // Disabled providers. Parsers are kept here for reference but excluded from
+  // the active list unless the caller enables them via env flags.
+  const disabled = [
+    // ENABLE_BITSTAMP=1 to include. Disabled because `last` is the last-trade
+    // price (can be stale) while `timestamp` is the HTTP response time (always
+    // fresh), so a stale price silently passes the age gate.
+    ...(env.ENABLE_BITSTAMP === '1'
+      ? [
+          {
+            name: 'bitstamp',
+            url: (parts) =>
+              bitstampUrl +
+              '/' +
+              encodeURIComponent((parts.base + parts.quote).toLowerCase()) +
+              '/',
+            parse: (body) => {
+              if (!body || (body.market_type && body.market_type !== 'SPOT')) {
+                throw providerError('malformed_response');
+              }
+              const seconds = Number(body.timestamp);
+              if (!Number.isFinite(seconds) || seconds <= 0) {
+                throw providerError('malformed_response');
+              }
+              return { price: positivePrice(body.last), timestampMs: seconds * 1000 };
+            },
+          },
+        ]
+      : []),
+    // ENABLE_COINBASE_EXCHANGE=1 to include. Disabled because ETH-USDC was
+    // delisted; the endpoint returns HTTP 400 "Not allowed for delisted products".
+    ...(env.ENABLE_COINBASE_EXCHANGE === '1'
+      ? [
+          {
+            name: 'coinbase-exchange',
+            headers: { 'user-agent': 'agent-judge-relayer/2.0' },
+            url: (parts) =>
+              coinbaseExchangeUrl +
+              '/products/' +
+              encodeURIComponent(parts.base + '-' + parts.quote) +
+              '/ticker',
+            parse: (body) => {
+              if (!body || body.price === undefined || body.time === undefined) {
+                throw providerError('malformed_response');
+              }
+              const timestampMs = Date.parse(String(body.time));
+              if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+                throw providerError('malformed_response');
+              }
+              return { price: positivePrice(body.price), timestampMs: timestampMs };
+            },
+          },
+        ]
+      : []),
+  ];
+
+  return [...active, ...disabled];
 }
 
 // Kept for callers written before the Worker. env is explicit now so nothing is
 // read from process.env by default.
 export const defaultProviders = providerDefinitions;
+
+// sleep is injectable so tests can avoid real timers.
+const DEFAULT_SLEEP = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function collectProviderQuotes(options = {}) {
   const {
@@ -203,6 +275,9 @@ export async function collectProviderQuotes(options = {}) {
     now = Date.now,
     maxAgeMs = settings(env).maxAgeMs,
     timeoutMs = settings(env).timeoutMs,
+    // Injectable sleep + random for tests (default: real timer, real random).
+    sleep = DEFAULT_SLEEP,
+    random = Math.random,
   } = options;
 
   const parts = splitPair(pair);
@@ -217,25 +292,57 @@ export async function collectProviderQuotes(options = {}) {
         };
       }
 
-      let response;
-      try {
-        response = await fetchImpl(provider.url(parts), {
-          method: 'GET',
-          headers: { accept: 'application/json', ...(provider.headers || {}) },
-          signal:
-            typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-              ? AbortSignal.timeout(timeoutMs)
-              : undefined,
-        });
-      } catch (error) {
-        return { name: provider.name, dropped: true, reason: 'request_failed' };
+      // Fetch with optional single retry on HTTP 429 (OKX rate-limit).
+      // Any other failure is dropped immediately without a retry.
+      async function doFetch() {
+        let response;
+        try {
+          response = await fetchImpl(provider.url(parts), {
+            method: 'GET',
+            headers: { accept: 'application/json', ...(provider.headers || {}) },
+            signal:
+              typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+                ? AbortSignal.timeout(timeoutMs)
+                : undefined,
+          });
+        } catch (_err) {
+          return { name: provider.name, dropped: true, reason: 'request_failed' };
+        }
+
+        if (!response || !response.ok) {
+          const status = response ? response.status : 0;
+          if (status === 429) {
+            // One retry after a random 150-300 ms delay (injectable for tests).
+            const delay = Math.floor(random() * 151) + 150; // [150, 300]
+            await sleep(delay);
+            let retryResponse;
+            try {
+              retryResponse = await fetchImpl(provider.url(parts), {
+                method: 'GET',
+                headers: { accept: 'application/json', ...(provider.headers || {}) },
+                signal:
+                  typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+                    ? AbortSignal.timeout(timeoutMs)
+                    : undefined,
+              });
+            } catch (_err) {
+              return { name: provider.name, dropped: true, reason: 'http_429' };
+            }
+            if (!retryResponse || !retryResponse.ok) {
+              return { name: provider.name, dropped: true, reason: 'http_429' };
+            }
+            return { ok: true, response: retryResponse };
+          }
+          return { name: provider.name, dropped: true, reason: 'http_' + status };
+        }
+
+        return { ok: true, response };
       }
 
-      if (!response || !response.ok) {
-        const status = response ? response.status : 0;
-        return { name: provider.name, dropped: true, reason: 'http_' + status };
-      }
+      const fetchResult = await doFetch();
+      if (fetchResult.dropped) return fetchResult;
 
+      const response = fetchResult.response;
       const receivedAt = now();
       let parsed;
       try {

@@ -13,11 +13,21 @@ import {
 const NOW = 1794915300000;
 const FRESH = NOW - 5000;
 
+// Base ENV for active providers (kraken, bybit, okx).
 const ENV = {
-  OKX_API_URL: 'https://okx.test/api/v5/market/ticker',
+  KRAKEN_API_URL: 'https://kraken.test/0/public/Ticker',
   BYBIT_API_URL: 'https://bybit.test/v5/market/tickers',
+  OKX_API_URL: 'https://okx.test/api/v5/market/ticker',
+  // bitstamp and coinbase-exchange URLs are only needed when their flags are on.
   BITSTAMP_API_URL: 'https://bitstamp.test/api/v2/ticker',
   COINBASE_EXCHANGE_API_URL: 'https://cbx.test',
+};
+
+// ENV with disabled providers enabled.
+const ENV_ALL = {
+  ...ENV,
+  ENABLE_BITSTAMP: '1',
+  ENABLE_COINBASE_EXCHANGE: '1',
 };
 
 function fakeFetch(routes) {
@@ -38,11 +48,20 @@ function fakeFetch(routes) {
   return impl;
 }
 
-// Shape references: OKX Ticker, Bybit v5 market/tickers, Bitstamp v2 ticker,
-// Coinbase Exchange products/{id}/ticker.
-const okx = (price, ts = FRESH) => ({
-  body: { code: '0', msg: '', data: [{ instId: 'ETH-USDC', last: String(price), ts: String(ts) }] },
+// Response shape helpers (shape verified against official API docs).
+// Kraken: GET /0/public/Ticker?pair=ETHUSDC
+//   { error: [], result: { XETHZUSDC: { c: ["price", "lotvol"], ... } } }
+//   Internal pair key (XETHZUSDC) may differ from query string; parser uses
+//   first key in result[]. No per-tick timestamp; parser uses fetch time.
+const kraken = (price) => ({
+  body: {
+    error: [],
+    result: { XETHZUSDC: { c: [String(price), '0.41500000'] } },
+  },
 });
+
+// Bybit: GET /v5/market/tickers?category=spot&symbol=ETHUSDC
+//   { retCode: 0, result: { list: [{ symbol, lastPrice }] }, time: ms }
 const bybit = (price, time = FRESH) => ({
   body: {
     retCode: 0,
@@ -51,6 +70,15 @@ const bybit = (price, time = FRESH) => ({
     time: time,
   },
 });
+
+// OKX: GET /api/v5/market/ticker?instId=ETH-USDC
+//   { code: "0", data: [{ instId, last, ts }] }
+const okx = (price, ts = FRESH) => ({
+  body: { code: '0', msg: '', data: [{ instId: 'ETH-USDC', last: String(price), ts: String(ts) }] },
+});
+
+// Bitstamp: GET /api/v2/ticker/ethusdc/
+//   { last, timestamp: unix-seconds (HTTP response time), market_type: "SPOT" }
 const bitstamp = (price, seconds = Math.floor(FRESH / 1000)) => ({
   body: {
     last: String(price),
@@ -58,29 +86,77 @@ const bitstamp = (price, seconds = Math.floor(FRESH / 1000)) => ({
     market_type: 'SPOT',
   },
 });
+
+// Coinbase Exchange: GET /products/ETH-USDC/ticker (needs User-Agent)
+//   { price, time: ISO-8601, ... }
 const coinbaseExchange = (price, iso = new Date(FRESH).toISOString()) => ({
   body: { price: String(price), time: iso, trade_id: 1, size: '0.1', bid: '1', ask: '2', volume: '3' },
 });
 
-async function quoteWith(name, routes) {
-  const providers = defaultProviders(ENV).filter((provider) => provider.name === name);
+// Helper: run a single named provider against given routes.
+async function quoteWith(name, routes, env = ENV, extraOpts = {}) {
+  const allProviders = defaultProviders(env);
+  const providers = allProviders.filter((provider) => provider.name === name);
   const fetchImpl = fakeFetch(routes);
   const payload = await liveQuote({
     pair: 'ETH/USDC',
-    env: ENV,
-    providers: providers,
-    fetchImpl: fetchImpl,
+    env,
+    providers,
+    fetchImpl,
     now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
+    ...extraOpts,
   });
   return { payload, fetchImpl };
 }
 
-const HOSTS = {
-  okx: 'okx.test',
-  bybit: 'bybit.test',
-  bitstamp: 'bitstamp.test',
-  'coinbase-exchange': 'cbx.test',
-};
+// --- provider set -------------------------------------------------------------
+
+test('PROVIDER_ORDER is exactly kraken, bybit, okx', () => {
+  assert.deepEqual(PROVIDER_ORDER, ['kraken', 'bybit', 'okx']);
+});
+
+test('default active set is kraken, bybit, okx (no bitstamp or coinbase-exchange)', () => {
+  const names = defaultProviders(ENV).map((p) => p.name);
+  // Exact set and order.
+  assert.deepEqual(names, ['kraken', 'bybit', 'okx']);
+});
+
+test('ENABLE_BITSTAMP=1 adds bitstamp after the active three', () => {
+  const names = defaultProviders({ ...ENV, ENABLE_BITSTAMP: '1' }).map((p) => p.name);
+  assert.ok(names.includes('bitstamp'), 'bitstamp must be in list when flag is set');
+  assert.ok(names.includes('kraken'), 'kraken must still be present');
+  assert.ok(names.includes('bybit'), 'bybit must still be present');
+  assert.ok(names.includes('okx'), 'okx must still be present');
+});
+
+test('ENABLE_COINBASE_EXCHANGE=1 adds coinbase-exchange after the active three', () => {
+  const names = defaultProviders({ ...ENV, ENABLE_COINBASE_EXCHANGE: '1' }).map((p) => p.name);
+  assert.ok(names.includes('coinbase-exchange'), 'coinbase-exchange must be in list when flag is set');
+  assert.ok(names.includes('kraken'), 'kraken must still be present');
+});
+
+test('both flags on: all five providers present', () => {
+  const names = defaultProviders(ENV_ALL).map((p) => p.name);
+  for (const n of ['kraken', 'bybit', 'okx', 'bitstamp', 'coinbase-exchange']) {
+    assert.ok(names.includes(n), n + ' must be present when both flags are on');
+  }
+});
+
+test('mock mode produces one entry per active provider', () => {
+  const payload = mockQuote({ pair: 'ETH/USDC', mockPriceX1E6: 3200000000, now: () => NOW });
+  // Names must match PROVIDER_ORDER exactly.
+  assert.deepEqual(
+    payload.providers.map((q) => q.name),
+    PROVIDER_ORDER,
+  );
+  assert.ok(payload.providers.every((q) => q.price_x1e6 === 3200000000));
+  assert.ok(payload.providers.every((q) => q.mock === true));
+  assert.equal(payload.mode, 'mock');
+});
+
+// --- pair parsing -------------------------------------------------------------
 
 test('pair parsing separates base from quote', () => {
   assert.deepEqual(splitPair('eth/usdc'), {
@@ -92,68 +168,72 @@ test('pair parsing separates base from quote', () => {
   assert.throws(() => splitPair(''), /pair is required/);
 });
 
-test('the active provider list is the four ETH/USDC exchanges', () => {
-  assert.deepEqual(PROVIDER_ORDER, ['okx', 'bybit', 'bitstamp', 'coinbase-exchange']);
-  assert.deepEqual(
-    defaultProviders(ENV).map((provider) => provider.name),
-    ['okx', 'bybit', 'bitstamp', 'coinbase-exchange'],
-  );
-});
-
 test('settings read only the env object they are given', () => {
   assert.equal(settings({}).minSources, 2);
   assert.equal(settings({ MIN_SOURCES: '3' }).minSources, 3);
   assert.equal(settings({ MAX_QUOTE_AGE_MS: 'abc' }).maxAgeMs, 60000);
 });
 
-// --- okx ---------------------------------------------------------------------
+// --- kraken ------------------------------------------------------------------
 
-test('okx parses a valid ticker', async () => {
-  const { payload } = await quoteWith('okx', { 'okx.test': okx(1809.47) });
+test('kraken parses a valid ticker (XETHZUSDC key, fetch time as timestamp)', async () => {
+  const { payload } = await quoteWith('kraken', { 'kraken.test': kraken(1809.47) });
 
   assert.equal(payload.sources_count, 1);
-  assert.equal(payload.providers[0].name, 'okx');
+  assert.equal(payload.providers[0].name, 'kraken');
   assert.equal(payload.providers[0].price_x1e6, 1809470000);
-  assert.equal(payload.providers[0].timestamp, new Date(FRESH).toISOString());
+  // age_ms must be 0 because timestamp = fetch time (NOW).
+  assert.equal(payload.providers[0].age_ms, 0);
   assert.deepEqual(payload.dropped_sources, []);
 });
 
-test('okx rejects a malformed payload', async () => {
-  const { payload } = await quoteWith('okx', {
-    'okx.test': { body: { code: '0', data: [] } },
+test('kraken rejects a non-empty error array', async () => {
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': { body: { error: ['EQuery:Unknown asset pair'], result: {} } },
   });
 
-  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'malformed_response' }]);
+  assert.deepEqual(payload.dropped_sources, [{ name: 'kraken', reason: 'malformed_response' }]);
 });
 
-test('okx rejects a different instrument', async () => {
-  const { payload } = await quoteWith('okx', {
-    'okx.test': {
-      body: { code: '0', data: [{ instId: 'ETH-USDT', last: '1809.47', ts: String(FRESH) }] },
+test('kraken rejects an empty result object', async () => {
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': { body: { error: [], result: {} } },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'kraken', reason: 'malformed_response' }]);
+});
+
+test('kraken rejects a missing c field', async () => {
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': { body: { error: [], result: { XETHZUSDC: { a: ['1809.47', '1', '1.000'] } } } },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'kraken', reason: 'malformed_response' }]);
+});
+
+test('kraken rejects a zero price', async () => {
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': { body: { error: [], result: { XETHZUSDC: { c: ['0', '1'] } } } },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'kraken', reason: 'invalid_price' }]);
+});
+
+test('kraken requests the ETHUSDC pair', async () => {
+  const { fetchImpl } = await quoteWith('kraken', { 'kraken.test': kraken(1809.47) });
+
+  assert.ok(fetchImpl.calls[0].includes('pair=ETHUSDC'), fetchImpl.calls[0]);
+});
+
+test('kraken uses first-key fallback (key need not equal ETHUSDC)', async () => {
+  // Kraken returns XETHZUSDC regardless of query string; parser must accept it.
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': {
+      body: { error: [], result: { XETHZUSDC: { c: ['1812.50', '0.3'] } } },
     },
   });
-
-  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'wrong_pair' }]);
-});
-
-test('okx rejects a zero price', async () => {
-  const { payload } = await quoteWith('okx', {
-    'okx.test': { body: { code: '0', data: [{ instId: 'ETH-USDC', last: '0', ts: String(FRESH) }] } },
-  });
-
-  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'invalid_price' }]);
-});
-
-test('okx rejects a stale timestamp', async () => {
-  const { payload } = await quoteWith('okx', { 'okx.test': okx(1809.47, NOW - 120000) });
-
-  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'stale' }]);
-});
-
-test('okx requests the ETH-USDC instrument', async () => {
-  const { fetchImpl } = await quoteWith('okx', { 'okx.test': okx(1809.47) });
-
-  assert.ok(fetchImpl.calls[0].includes('instId=ETH-USDC'), fetchImpl.calls[0]);
+  assert.equal(payload.sources_count, 1);
+  assert.equal(payload.providers[0].price_x1e6, 1812500000);
 });
 
 // --- bybit -------------------------------------------------------------------
@@ -207,218 +287,337 @@ test('bybit requests the ETHUSDC symbol', async () => {
   assert.ok(fetchImpl.calls[0].includes('category=spot'), fetchImpl.calls[0]);
 });
 
-// --- bitstamp ----------------------------------------------------------------
+// --- okx ---------------------------------------------------------------------
 
-test('bitstamp parses a valid ticker', async () => {
-  const { payload } = await quoteWith('bitstamp', { 'bitstamp.test': bitstamp(1809.48) });
+test('okx parses a valid ticker', async () => {
+  const { payload } = await quoteWith('okx', { 'okx.test': okx(1809.47) });
+
+  assert.equal(payload.sources_count, 1);
+  assert.equal(payload.providers[0].name, 'okx');
+  assert.equal(payload.providers[0].price_x1e6, 1809470000);
+  assert.equal(payload.providers[0].timestamp, new Date(FRESH).toISOString());
+  assert.deepEqual(payload.dropped_sources, []);
+});
+
+test('okx rejects a malformed payload', async () => {
+  const { payload } = await quoteWith('okx', {
+    'okx.test': { body: { code: '0', data: [] } },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'malformed_response' }]);
+});
+
+test('okx rejects a different instrument', async () => {
+  const { payload } = await quoteWith('okx', {
+    'okx.test': {
+      body: { code: '0', data: [{ instId: 'ETH-USDT', last: '1809.47', ts: String(FRESH) }] },
+    },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'wrong_pair' }]);
+});
+
+test('okx rejects a zero price', async () => {
+  const { payload } = await quoteWith('okx', {
+    'okx.test': { body: { code: '0', data: [{ instId: 'ETH-USDC', last: '0', ts: String(FRESH) }] } },
+  });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'invalid_price' }]);
+});
+
+test('okx rejects a stale timestamp', async () => {
+  const { payload } = await quoteWith('okx', { 'okx.test': okx(1809.47, NOW - 120000) });
+
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'stale' }]);
+});
+
+test('okx requests the ETH-USDC instrument', async () => {
+  const { fetchImpl } = await quoteWith('okx', { 'okx.test': okx(1809.47) });
+
+  assert.ok(fetchImpl.calls[0].includes('instId=ETH-USDC'), fetchImpl.calls[0]);
+});
+
+// --- okx 429 retry -----------------------------------------------------------
+
+test('okx: first 429 triggers one retry; retry succeeds -> quote accepted', async () => {
+  let callCount = 0;
+  const fetchImpl = async (url) => {
+    callCount++;
+    if (callCount === 1) return { ok: false, status: 429, json: async () => ({}) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => okx(1809.47).body,
+    };
+  };
+  const sleepDelays = [];
+  const sleep = async (ms) => { sleepDelays.push(ms); };
+  const random = () => 0.5; // deterministic: delay = floor(0.5*151)+150 = 225
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'okx');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random,
+  });
+
+  assert.equal(callCount, 2, 'exactly two fetch calls (first + one retry)');
+  assert.equal(sleepDelays.length, 1, 'exactly one sleep');
+  assert.ok(sleepDelays[0] >= 150 && sleepDelays[0] <= 300, 'delay in [150, 300]');
+  assert.equal(payload.sources_count, 1);
+  assert.deepEqual(payload.dropped_sources, []);
+});
+
+test('okx: 429 on both attempts -> dropped with reason http_429', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    return { ok: false, status: 429, json: async () => ({}) };
+  };
+  const sleep = async () => {};
+  const random = () => 0.5;
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'okx');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random,
+  });
+
+  assert.equal(callCount, 2, 'exactly two fetch calls');
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'http_429' }]);
+});
+
+test('okx: non-429 errors are dropped immediately (no retry)', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    return { ok: false, status: 503, json: async () => ({}) };
+  };
+  const sleep = async () => { throw new Error('sleep must not be called'); };
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'okx');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random: Math.random,
+  });
+
+  assert.equal(callCount, 1, 'exactly one fetch call (no retry)');
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'http_503' }]);
+});
+
+test('okx: network error (throws) drops immediately (no retry)', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    throw new Error('socket hang up');
+  };
+  const sleep = async () => { throw new Error('sleep must not be called'); };
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'okx');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random: Math.random,
+  });
+
+  assert.equal(callCount, 1);
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'request_failed' }]);
+});
+
+// --- bitstamp (disabled by default; enabled via flag) ------------------------
+
+test('bitstamp is NOT in defaultProviders when ENABLE_BITSTAMP is unset', () => {
+  const names = defaultProviders(ENV).map((p) => p.name);
+  assert.ok(!names.includes('bitstamp'), 'bitstamp must be absent without flag');
+});
+
+test('bitstamp parses a valid ticker when enabled', async () => {
+  const { payload } = await quoteWith('bitstamp', { 'bitstamp.test': bitstamp(1809.48) }, ENV_ALL);
 
   assert.equal(payload.sources_count, 1);
   assert.equal(payload.providers[0].price_x1e6, 1809480000);
   assert.equal(payload.providers[0].timestamp, new Date(FRESH).toISOString());
 });
 
-test('bitstamp rejects a malformed payload', async () => {
+test('bitstamp rejects a non-spot market when enabled', async () => {
   const { payload } = await quoteWith('bitstamp', {
-    'bitstamp.test': { body: { last: '1809.48' } },
-  });
+    'bitstamp.test': {
+      body: { last: '1809.48', timestamp: String(Math.floor(FRESH / 1000)), market_type: 'FUTURES' },
+    },
+  }, ENV_ALL);
 
   assert.deepEqual(payload.dropped_sources, [{ name: 'bitstamp', reason: 'malformed_response' }]);
 });
 
-test('bitstamp rejects a non-spot market', async () => {
-  const { payload } = await quoteWith('bitstamp', {
-    'bitstamp.test': { body: { last: '1809.48', timestamp: String(Math.floor(FRESH / 1000)), market_type: 'FUTURES' } },
-  });
-
-  assert.deepEqual(payload.dropped_sources, [{ name: 'bitstamp', reason: 'malformed_response' }]);
-});
-
-test('bitstamp rejects a zero price', async () => {
-  const { payload } = await quoteWith('bitstamp', { 'bitstamp.test': bitstamp(0) });
-
-  assert.deepEqual(payload.dropped_sources, [{ name: 'bitstamp', reason: 'invalid_price' }]);
-});
-
-test('bitstamp rejects a stale timestamp', async () => {
+test('bitstamp rejects a stale timestamp when enabled', async () => {
   const { payload } = await quoteWith('bitstamp', {
     'bitstamp.test': bitstamp(1809.48, Math.floor((NOW - 120000) / 1000)),
-  });
+  }, ENV_ALL);
 
   assert.deepEqual(payload.dropped_sources, [{ name: 'bitstamp', reason: 'stale' }]);
 });
 
-test('bitstamp builds the ethusdc path because the body carries no symbol', async () => {
-  const { fetchImpl } = await quoteWith('bitstamp', { 'bitstamp.test': bitstamp(1809.48) });
+test('bitstamp builds the ethusdc path when enabled', async () => {
+  const { fetchImpl } = await quoteWith('bitstamp', { 'bitstamp.test': bitstamp(1809.48) }, ENV_ALL);
 
   assert.ok(fetchImpl.calls[0].endsWith('/api/v2/ticker/ethusdc/'), fetchImpl.calls[0]);
 });
 
-// --- coinbase-exchange -------------------------------------------------------
+// --- coinbase-exchange (disabled by default; enabled via flag) ---------------
 
-test('coinbase-exchange parses a valid ticker', async () => {
-  const { payload } = await quoteWith('coinbase-exchange', { 'cbx.test': coinbaseExchange(1809.43) });
+test('coinbase-exchange is NOT in defaultProviders when ENABLE_COINBASE_EXCHANGE is unset', () => {
+  const names = defaultProviders(ENV).map((p) => p.name);
+  assert.ok(!names.includes('coinbase-exchange'), 'coinbase-exchange must be absent without flag');
+});
+
+test('coinbase-exchange parses a valid ticker when enabled', async () => {
+  const { payload } = await quoteWith('coinbase-exchange', { 'cbx.test': coinbaseExchange(1809.43) }, ENV_ALL);
 
   assert.equal(payload.sources_count, 1);
   assert.equal(payload.providers[0].price_x1e6, 1809430000);
   assert.equal(payload.providers[0].timestamp, new Date(FRESH).toISOString());
 });
 
-test('coinbase-exchange sends a user-agent header', async () => {
-  const providers = defaultProviders(ENV).filter((p) => p.name === 'coinbase-exchange');
-  const seen = [];
-  const fetchImpl = async (url, options) => {
-    seen.push(options.headers);
-    return { ok: true, status: 200, json: async () => coinbaseExchange(1809.43).body };
-  };
-
-  await liveQuote({ pair: 'ETH/USDC', env: ENV, providers, fetchImpl, now: () => NOW });
-
-  assert.equal(seen[0]['user-agent'], 'agent-judge-relayer/2.0');
-});
-
-test('coinbase-exchange rejects a malformed payload', async () => {
-  const { payload } = await quoteWith('coinbase-exchange', {
-    'cbx.test': { body: { price: '1809.43' } },
-  });
-
-  assert.deepEqual(payload.dropped_sources, [
-    { name: 'coinbase-exchange', reason: 'malformed_response' },
-  ]);
-});
-
-test('coinbase-exchange rejects an invalid product', async () => {
+test('coinbase-exchange rejects an invalid product (HTTP 400) when enabled', async () => {
   const { payload } = await quoteWith('coinbase-exchange', {
     'cbx.test': { status: 400, body: { message: 'Not allowed for delisted products' } },
-  });
+  }, ENV_ALL);
 
   assert.deepEqual(payload.dropped_sources, [
     { name: 'coinbase-exchange', reason: 'http_400' },
   ]);
 });
 
-test('coinbase-exchange rejects a zero price', async () => {
-  const { payload } = await quoteWith('coinbase-exchange', { 'cbx.test': coinbaseExchange(0) });
+test('coinbase-exchange sends a user-agent header when enabled', async () => {
+  const providers = defaultProviders(ENV_ALL).filter((p) => p.name === 'coinbase-exchange');
+  const seen = [];
+  const fetchImpl = async (_url, options) => {
+    seen.push(options.headers);
+    return { ok: true, status: 200, json: async () => coinbaseExchange(1809.43).body };
+  };
 
-  assert.deepEqual(payload.dropped_sources, [
-    { name: 'coinbase-exchange', reason: 'invalid_price' },
-  ]);
-});
-
-test('coinbase-exchange rejects a stale timestamp', async () => {
-  const { payload } = await quoteWith('coinbase-exchange', {
-    'cbx.test': coinbaseExchange(1809.43, new Date(NOW - 120000).toISOString()),
+  await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV_ALL,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
   });
 
-  assert.deepEqual(payload.dropped_sources, [
-    { name: 'coinbase-exchange', reason: 'stale' },
-  ]);
+  assert.equal(seen[0]['user-agent'], 'agent-judge-relayer/2.0');
 });
 
 // --- aggregation -------------------------------------------------------------
 
-test('agreeing sources produce the agreed median and zero spread', async () => {
+test('three active providers agree -> correct median and near-zero spread', async () => {
   const fetchImpl = fakeFetch({
-    'okx.test': okx(1809.47),
+    'kraken.test': kraken(1809.47),
     'bybit.test': bybit(1809.47),
-    'bitstamp.test': bitstamp(1809.47),
-    'cbx.test': coinbaseExchange(1809.47),
+    'okx.test': okx(1809.47),
   });
 
   const payload = await liveQuote({
     pair: 'ETH/USDC',
     env: ENV,
     providers: defaultProviders(ENV),
-    fetchImpl: fetchImpl,
+    fetchImpl,
     now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
   });
 
-  assert.equal(payload.sources_count, 4);
+  assert.equal(payload.sources_count, defaultProviders(ENV).length);
   assert.equal(payload.sufficient, true);
   assert.equal(payload.median_price_x1e6, 1809470000);
   assert.equal(payload.spread_bps, 0);
   assert.deepEqual(payload.dropped_sources, []);
-  assert.equal(fetchImpl.calls.length, 4);
+  assert.equal(fetchImpl.calls.length, defaultProviders(ENV).length);
 });
 
-test('a wide outlier widens the spread but not the median', async () => {
+test('a wide outlier widens spread but not the median', async () => {
   const fetchImpl = fakeFetch({
-    'okx.test': okx(1809.47),
+    'kraken.test': kraken(1809.47),
     'bybit.test': bybit(2400),
-    'bitstamp.test': bitstamp(1809.47),
-    'cbx.test': coinbaseExchange(1809.47),
+    'okx.test': okx(1809.47),
   });
 
   const payload = await liveQuote({
     pair: 'ETH/USDC',
     env: ENV,
     providers: defaultProviders(ENV),
-    fetchImpl: fetchImpl,
+    fetchImpl,
     now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
   });
 
-  assert.equal(payload.sources_count, 4);
+  assert.equal(payload.sources_count, defaultProviders(ENV).length);
   assert.equal(payload.median_price_x1e6, 1809470000);
   assert.ok(payload.spread_bps > 2000, 'expected a wide spread, got ' + payload.spread_bps);
 });
 
 test('failing providers are dropped with their reasons', async () => {
   const fetchImpl = fakeFetch({
-    'okx.test': okx(1809.47),
+    'kraken.test': kraken(1809.47),
     'bybit.test': { throws: 'socket hang up' },
-    'bitstamp.test': { status: 503, body: {} },
-    'cbx.test': { status: 400, body: { message: 'Not allowed for delisted products' } },
+    'okx.test': { status: 503, body: {} },
   });
 
   const payload = await liveQuote({
     pair: 'ETH/USDC',
     env: ENV,
     providers: defaultProviders(ENV),
-    fetchImpl: fetchImpl,
+    fetchImpl,
     now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
   });
 
   assert.equal(payload.sources_count, 1);
   assert.equal(payload.sufficient, false);
   assert.deepEqual(payload.dropped_sources, [
     { name: 'bybit', reason: 'request_failed' },
-    { name: 'bitstamp', reason: 'http_503' },
-    { name: 'coinbase-exchange', reason: 'http_400' },
+    { name: 'okx', reason: 'http_503' },
   ]);
 });
 
 test('a timestamp far in the future is dropped', async () => {
   const fetchImpl = fakeFetch({
-    'okx.test': okx(1809.47),
+    'kraken.test': kraken(1809.47),
     'bybit.test': bybit(1809.47, NOW + 900000),
   });
 
   const payload = await liveQuote({
     pair: 'ETH/USDC',
     env: ENV,
-    providers: defaultProviders(ENV).filter((p) => p.name === 'okx' || p.name === 'bybit'),
-    fetchImpl: fetchImpl,
+    providers: defaultProviders(ENV).filter((p) => p.name === 'kraken' || p.name === 'bybit'),
+    fetchImpl,
     now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
   });
 
   assert.deepEqual(payload.dropped_sources, [
     { name: 'bybit', reason: 'timestamp_in_future' },
   ]);
-});
-
-test('mock mode returns the provider set with a fixed price', () => {
-  const payload = mockQuote({
-    pair: 'ETH/USDC',
-    reference: '3200',
-    mockPriceX1E6: 3200000000,
-    now: () => NOW,
-  });
-
-  assert.equal(payload.mode, 'mock');
-  assert.equal(payload.sources_count, 4);
-  assert.deepEqual(
-    payload.providers.map((quote) => quote.name),
-    ['okx', 'bybit', 'bitstamp', 'coinbase-exchange'],
-  );
-  assert.ok(payload.providers.every((quote) => quote.price_x1e6 === 3200000000));
-  assert.ok(payload.providers.every((quote) => quote.mock === true));
 });

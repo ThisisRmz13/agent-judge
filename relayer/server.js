@@ -7,7 +7,7 @@
 
 import express from 'express';
 
-import { liveQuote, mockQuote, settings, splitPair } from './providers.js';
+import { liveQuote, mockQuote, settings, splitPair, PROVIDER_ORDER } from './providers.js';
 
 const app = express();
 app.use(express.json());
@@ -25,7 +25,7 @@ app.get('/health', (_req, res) => {
     ok: true,
     mode: MODE,
     min_sources: config.minSources,
-    providers: ['coingecko', 'kraken', 'coinbase', 'coincap'],
+    providers: PROVIDER_ORDER,
   });
 });
 
