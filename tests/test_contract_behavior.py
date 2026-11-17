@@ -119,7 +119,9 @@ class _Message:
 
 class _VM:
     class UserError(Exception):
-        pass
+        def __init__(self, message):
+            super().__init__(message)
+            self.message = message
 
     Return = _Return
     leader_override = None
@@ -775,3 +777,14 @@ def test_consensus_tolerance_is_contract_state_and_bounded():
             assert False, "out-of-range consensus tolerance must fail"
         except _FakeRuntime.vm.UserError as exc:
             assert str(exc) == "consensus_tolerance_bps must be between 1 and 500"
+
+
+def test_consensus_rejects_different_rejection_reasons():
+    # leader: one source -> "insufficient sources"; validator: wide spread ->
+    # "spread too wide". Both snapshots are unusable, but not for the same
+    # reason, so the validator must reject.
+    set_quote_pair([("coingecko", 1906940000)], [("kraken", 1900000000), ("coinbase", 1960000000)])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1900")
+
+    assert expected_error(contract, task_id) == "validator disagreed"

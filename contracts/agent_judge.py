@@ -129,13 +129,15 @@ class AgentJudge(gl.Contract):
         }, sort_keys=True)
 
     def _quote_outcome(self, snapshot_json: str, tolerance_bps: int, expected_value: float):
-        """Deterministic read of a snapshot: (median, accepted) or None when unusable."""
+        """(median, accepted, None) for a usable snapshot, else (None, None, reason)."""
         try:
             quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
-        except gl.vm.UserError:
-            return None
-        return quote["median_price"], self._accepted_price(
-            quote["reference_price"], expected_value, tolerance_bps
+        except gl.vm.UserError as exc:
+            return None, None, exc.message
+        return (
+            quote["median_price"],
+            self._accepted_price(quote["reference_price"], expected_value, tolerance_bps),
+            None,
         )
 
     def _quote_snapshot(
@@ -175,12 +177,14 @@ class AgentJudge(gl.Contract):
                 # A malformed leader result or a failed fetch is a disagreement,
                 # never a crash inside the non-deterministic block.
                 return False
-            if leader_outcome is None or own_outcome is None:
-                # Both sides rejecting the snapshot is agreement; the caller
-                # then raises the same deterministic error after consensus.
-                return leader_outcome is None and own_outcome is None
-            leader_median, leader_accepted = leader_outcome
-            own_median, own_accepted = own_outcome
+            if leader_outcome[0] is None or own_outcome[0] is None:
+                # Both sides rejecting the snapshot for the same stated reason is
+                # agreement; the caller then raises that same deterministic error
+                # after consensus. Tuple equality also requires the same pair,
+                # which is checked before this.
+                return own_outcome == leader_outcome
+            leader_median, leader_accepted, _ = leader_outcome
+            own_median, own_accepted, _ = own_outcome
             drift_bps = abs(leader_median - own_median) / own_median * 10_000.0
             if drift_bps > float(self.consensus_tolerance_bps):
                 return False
