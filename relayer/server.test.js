@@ -225,7 +225,7 @@ test('kraken requests the ETHUSDC pair', async () => {
   assert.ok(fetchImpl.calls[0].includes('pair=ETHUSDC'), fetchImpl.calls[0]);
 });
 
-test('kraken uses first-key fallback (key need not equal ETHUSDC)', async () => {
+test('kraken uses key containing ETH (key need not equal exact pair name)', async () => {
   // Kraken returns XETHZUSDC regardless of query string; parser must accept it.
   const { payload } = await quoteWith('kraken', {
     'kraken.test': {
@@ -234,6 +234,15 @@ test('kraken uses first-key fallback (key need not equal ETHUSDC)', async () => 
   });
   assert.equal(payload.sources_count, 1);
   assert.equal(payload.providers[0].price_x1e6, 1812500000);
+});
+
+test('kraken result with an unrelated key (no ETH) is rejected', async () => {
+  const { payload } = await quoteWith('kraken', {
+    'kraken.test': {
+      body: { error: [], result: { XXBTZUSD: { c: ['60000.00', '1.0'] } } },
+    },
+  });
+  assert.deepEqual(payload.dropped_sources, [{ name: 'kraken', reason: 'malformed_response' }]);
 });
 
 // --- bybit -------------------------------------------------------------------
@@ -372,11 +381,12 @@ test('okx: first 429 triggers one retry; retry succeeds -> quote accepted', asyn
   assert.deepEqual(payload.dropped_sources, []);
 });
 
-test('okx: 429 on both attempts -> dropped with reason http_429', async () => {
+test('retry fails with 500 -> reason http_500', async () => {
   let callCount = 0;
   const fetchImpl = async () => {
     callCount++;
-    return { ok: false, status: 429, json: async () => ({}) };
+    if (callCount === 1) return { ok: false, status: 429, json: async () => ({}) };
+    return { ok: false, status: 500, json: async () => ({}) };
   };
   const sleep = async () => {};
   const random = () => 0.5;
@@ -392,8 +402,84 @@ test('okx: 429 on both attempts -> dropped with reason http_429', async () => {
     random,
   });
 
-  assert.equal(callCount, 2, 'exactly two fetch calls');
-  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'http_429' }]);
+  assert.equal(callCount, 2, 'two fetch calls');
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'http_500' }]);
+});
+
+test('retry throws -> reason request_failed', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    if (callCount === 1) return { ok: false, status: 429, json: async () => ({}) };
+    throw new Error('socket reset during retry');
+  };
+  const sleep = async () => {};
+  const random = () => 0.5;
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'okx');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random,
+  });
+
+  assert.equal(callCount, 2, 'two fetch calls');
+  assert.deepEqual(payload.dropped_sources, [{ name: 'okx', reason: 'request_failed' }]);
+});
+
+test('kraken 429 then success is accepted', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    if (callCount === 1) return { ok: false, status: 429, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => kraken(1810.0).body };
+  };
+  const sleep = async () => {};
+  const random = () => 0.5;
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'kraken');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random,
+  });
+
+  assert.equal(callCount, 2);
+  assert.equal(payload.sources_count, 1);
+  assert.equal(payload.providers[0].name, 'kraken');
+  assert.equal(payload.providers[0].price_x1e6, 1810000000);
+});
+
+test('bybit 429 twice -> http_429', async () => {
+  let callCount = 0;
+  const fetchImpl = async () => {
+    callCount++;
+    return { ok: false, status: 429, json: async () => ({}) };
+  };
+  const sleep = async () => {};
+  const random = () => 0.5;
+
+  const providers = defaultProviders(ENV).filter((p) => p.name === 'bybit');
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers,
+    fetchImpl,
+    now: () => NOW,
+    sleep,
+    random,
+  });
+
+  assert.equal(callCount, 2);
+  assert.deepEqual(payload.dropped_sources, [{ name: 'bybit', reason: 'http_429' }]);
 });
 
 test('okx: non-429 errors are dropped immediately (no retry)', async () => {

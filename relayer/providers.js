@@ -146,8 +146,9 @@ export function providerDefinitions(env = {}) {
           throw providerError('malformed_response');
         }
         const keys = Object.keys(body.result);
-        if (keys.length === 0) throw providerError('malformed_response');
-        const ticker = body.result[keys[0]];
+        const matchKey = keys.find((key) => key.toUpperCase().includes('ETH'));
+        if (!matchKey) throw providerError('malformed_response');
+        const ticker = body.result[matchKey];
         if (!ticker || !Array.isArray(ticker.c) || ticker.c.length < 1) {
           throw providerError('malformed_response');
         }
@@ -292,7 +293,7 @@ export async function collectProviderQuotes(options = {}) {
         };
       }
 
-      // Fetch with optional single retry on HTTP 429 (OKX rate-limit).
+      // Fetch with optional single retry on HTTP 429 (rate-limiting from shared egress).
       // Any other failure is dropped immediately without a retry.
       async function doFetch() {
         let response;
@@ -326,10 +327,11 @@ export async function collectProviderQuotes(options = {}) {
                     : undefined,
               });
             } catch (_err) {
-              return { name: provider.name, dropped: true, reason: 'http_429' };
+              return { name: provider.name, dropped: true, reason: 'request_failed' };
             }
             if (!retryResponse || !retryResponse.ok) {
-              return { name: provider.name, dropped: true, reason: 'http_429' };
+              const retryStatus = retryResponse ? retryResponse.status : 0;
+              return { name: provider.name, dropped: true, reason: 'http_' + retryStatus };
             }
             return { ok: true, response: retryResponse };
           }
