@@ -39,9 +39,12 @@ class AgentJudge(gl.Contract):
     """Trust-minimized judge for agent answers against relayed market data."""
 
     # The relayer's self-reported age cannot be trusted on its own: the quote
-    # timestamp is also measured against this node's clock. The skew allowance
-    # is main's value, kept because GenVM nodes can observe the same quote
-    # minutes apart.
+    # timestamp is also measured against this node's clock.
+    # CLOCK_SKEW_MS = 300_000 (5 minutes) is the value on origin/main. NOTE:
+    # docs/fix_status_report.md records 5_000 (5 s); that discrepancy is unresolved
+    # and the 300 s value has NOT been validated on-chain. Quotes more than
+    # CLOCK_SKEW_MS in the future are dropped as "timestamp_in_future". Staleness is
+    # enforced by MAX_QUOTE_AGE_MS via effective_age_ms.
     MAX_QUOTE_AGE_MS = 60_000
     CLOCK_SKEW_MS = 300_000
 
