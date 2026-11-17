@@ -34,6 +34,7 @@ app.innerHTML = `
         <input id="prompt" value="ETH price" placeholder="prompt" />
         <input id="reference" value="2478" placeholder="reference value" />
         <input id="tolerance" value="100" type="number" min="1" max="1000" placeholder="tolerance bps" />
+        <input id="pair" value="ETHUSDC" placeholder="market pair (e.g. ETHUSDC)" />
         <button id="create">Create task</button>
       </div>
       <div class="card">
@@ -48,7 +49,6 @@ app.innerHTML = `
       <h2>Dispute verdict</h2>
       <p class="muted">Dispute an evaluated task by staking the required GEN bond. If the verdict flips, bond is refunded.</p>
       <input id="dispute_task" value="task-0" placeholder="task id to dispute" />
-      <input id="dispute_pair" value="ETHUSDC" placeholder="market pair (e.g. ETHUSDC)" />
       <input id="dispute_bond" value="1" placeholder="Dispute bond (GEN)" />
       <div id="min_bond_hint" class="muted">Minimum bond: loading...</div>
       <button id="dispute_btn">Submit dispute</button>
@@ -57,7 +57,6 @@ app.innerHTML = `
     </section>
     <section class="card">
       <h2>Evaluate and inspect</h2>
-      <input id="eval_pair" value="ETHUSDC" placeholder="market pair for evaluate (e.g. ETHUSDC)" />
       <button id="evaluate">Evaluate</button>
       <button id="read">Read task</button>
       <button id="reputation">Read reputation</button>
@@ -156,18 +155,33 @@ function renderVerdict(verdict, taskData) {
   const details = $('verdict_details');
   while (details.firstChild) details.removeChild(details.firstChild);
 
+  let pair = '';
+  if (taskData && taskData.data) {
+    const inner = parseTaskInnerData(taskData.data);
+    if (inner && inner.pair) {
+      pair = inner.pair;
+    }
+  }
+
   if (!verdict) {
     card.style.display = 'block';
     const p = document.createElement('p');
-    p.textContent = taskData && taskData.status === 2 ? 'Answer submitted, no verdict yet (evaluate pending).' : 'No verdict yet (task PENDING).';
+    const pairPrefix = pair ? `[${pair}] ` : '';
+    p.textContent = taskData && taskData.status === 2 ? `${pairPrefix}Answer submitted, no verdict yet (evaluate pending).` : `${pairPrefix}No verdict yet (task PENDING).`;
     details.appendChild(p);
     return;
   }
 
   card.style.display = 'block';
 
-  // Row 1: Acceptance & live price
+  // Row 1: Pair badge, Acceptance & live price
   const row1 = document.createElement('div');
+  if (pair) {
+    const pairBadge = document.createElement('span');
+    pairBadge.className = 'tag tag-info';
+    pairBadge.textContent = pair;
+    row1.appendChild(pairBadge);
+  }
   const badge = document.createElement('span');
   badge.className = 'tag ' + (verdict.accepted ? 'tag-ok' : 'tag-fail');
   badge.textContent = verdict.accepted ? 'ACCEPTED' : 'REJECTED';
@@ -212,13 +226,19 @@ function renderVerdict(verdict, taskData) {
   }
 }
 
-// Contract: def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32) -> str
+// Contract: def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32, pair: str) -> str
 $('create').onclick = async () => {
   try {
+    const prompt = $('prompt').value;
+    const reference = $('reference').value;
+    const tolerance = Number($('tolerance').value);
+    const pair = $('pair').value.trim();
+    if (!pair) throw new Error('Market pair is required.');
     const receipt = await write('create_task', [
-      $('prompt').value,
-      $('reference').value,
-      Number($('tolerance').value),
+      prompt,
+      reference,
+      tolerance,
+      pair,
     ]);
     out(receipt);
   } catch (e) {
@@ -240,13 +260,12 @@ $('submit').onclick = async () => {
   }
 };
 
-// Contract: def evaluate(self, task_id: str, pair: str) -> str
+// Contract: def evaluate(self, task_id: str) -> str
 $('evaluate').onclick = async () => {
   try {
     const taskId = $('task').value.trim();
-    const pair = $('eval_pair').value.trim();
-    if (!pair) throw new Error('Market pair is required for evaluate.');
-    const receipt = await write('evaluate', [taskId, pair]);
+    if (!taskId) throw new Error('Task ID is required for evaluate.');
+    const receipt = await write('evaluate', [taskId]);
     out(receipt);
     $('read').click();
   } catch (e) {
@@ -269,11 +288,6 @@ $('read').onclick = async () => {
     const taskData = parseTaskDataSafely(rawResult);
     if (taskData) {
       $('dispute_task').value = taskData.task_id || taskId;
-      const inner = parseTaskInnerData(taskData.data);
-      if (inner && inner.pair) {
-        $('dispute_pair').value = inner.pair;
-        $('eval_pair').value = inner.pair;
-      }
       const verdictObj = parseVerdictSafely(taskData.verdict);
       renderVerdict(verdictObj, taskData);
     }
@@ -300,25 +314,33 @@ $('reputation').onclick = async () => {
 async function checkDisputeFinality(hash) {
   const client = requireClient();
   setDisputeStatus(`Checking finality for tx ${hash}...`);
+  let receipt;
   try {
-    const receipt = await client.waitForTransactionReceipt({
+    receipt = await client.waitForTransactionReceipt({
       hash,
       status: 'FINALIZED',
       interval: 4000,
       retries: 30, // ~120s
     });
+  } catch (_e) {
+    setDisputeStatus(`Transaction submitted (${hash}), but not finalized yet. Click below to check again.`, true);
+    $('check_dispute_btn').style.display = 'block';
+    return;
+  }
 
-    // Inspect receipt for execution failure
-    const execCheck = checkReceiptExecution(receipt);
-    if (!execCheck.ok) {
-      setDisputeStatus(`Dispute execution failed: ${execCheck.error}`, true);
-      $('check_dispute_btn').style.display = 'none';
-      out(receipt, true);
-      return;
-    }
-
-    // Success: refresh task and compare verdict before/after
+  // Inspect receipt for execution failure
+  const execCheck = checkReceiptExecution(receipt);
+  if (!execCheck.ok) {
+    setDisputeStatus(`Dispute execution failed: ${execCheck.error}`, true);
     $('check_dispute_btn').style.display = 'none';
+    out(receipt, true);
+    return;
+  }
+
+  $('check_dispute_btn').style.display = 'none';
+
+  // Task refresh and verdict comparison isolated in separate try/catch
+  try {
     const taskId = $('dispute_task').value.trim();
     const rawTask = await client.readContract({
       address: $('contract').value.trim(),
@@ -331,7 +353,7 @@ async function checkDisputeFinality(hash) {
     if (newVerdict && state.preDisputeAccepted !== null) {
       const flipped = newVerdict.accepted !== state.preDisputeAccepted;
       flipMsg = flipped
-        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond refunded!`
+        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). verdict flipped, bond should be refunded (verify on-chain)`
         : ` Verdict did NOT flip (remains ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond kept by contract.`;
     }
 
@@ -343,13 +365,13 @@ async function checkDisputeFinality(hash) {
     if (taskData) {
       renderVerdict(newVerdict, taskData);
     }
-  } catch (_e) {
-    setDisputeStatus(`Transaction submitted (${hash}), but not finalized yet. Click below to check again.`, true);
-    $('check_dispute_btn').style.display = 'block';
+  } catch (renderErr) {
+    setDisputeStatus(`Dispute finalized successfully, but failed refreshing task view: ${renderErr.message || renderErr}`);
+    out(receipt);
   }
 }
 
-// Contract: def dispute(self, task_id: str, pair: str) -> str [payable]
+// Contract: def dispute(self, task_id: str) -> str [payable]
 $('dispute_btn').onclick = async () => {
   try {
     const client = requireClient();
@@ -357,9 +379,7 @@ $('dispute_btn').onclick = async () => {
     if (!address) throw new Error('Contract address is required.');
 
     const taskId = $('dispute_task').value.trim();
-    const pair = $('dispute_pair').value.trim();
     if (!taskId) throw new Error('Task ID is required for dispute.');
-    if (!pair) throw new Error('Market pair is required for dispute.');
 
     // Record pre-dispute verdict status to check for flip later
     try {
@@ -377,7 +397,7 @@ $('dispute_btn').onclick = async () => {
     const hash = await client.writeContract({
       address,
       functionName: 'dispute',
-      args: [taskId, pair],
+      args: [taskId],
       value: bondWei,
     });
 

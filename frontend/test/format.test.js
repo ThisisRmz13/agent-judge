@@ -36,13 +36,21 @@ test('formatWeiToGen: converts BigInt and string wei values', () => {
 });
 
 test('parseTaskDataSafely: preserves bond value above 2^53 (JS safe int limit)', () => {
-  // Test case requested: exact unquoted large integer > 2^53
-  const rawJson = '{"task_id":"task-1","data":"{}","status":3,"creator":"0x123","agent":"a","answer":"1","verdict":"PENDING","disputes":1,"bond":1234567890123456789,"last_dispute_time":1700000000}';
+  // Real task_data fixture where pair was bound at create_task
+  const taskDataInner = JSON.stringify({
+    pair: 'ETHUSDC',
+    prompt: 'ETH price',
+    reference_value: '1906.94',
+    tolerance_bps: 100,
+  });
+  const rawJson = `{"task_id":"task-1","data":${JSON.stringify(taskDataInner)},"status":3,"creator":"0x123","agent":"a","answer":"1","verdict":"PENDING","disputes":1,"bond":1234567890123456789,"last_dispute_time":1700000000}`;
 
   const parsed = parseTaskDataSafely(rawJson);
   assert.ok(parsed !== null);
   assert.equal(parsed.bondStr, '1234567890123456789');
   assert.equal(parsed.bondWei, 1234567890123456789n);
+  const inner = parseTaskInnerData(parsed.data);
+  assert.equal(inner.pair, 'ETHUSDC');
 });
 
 test('parseTaskInnerData: safely parses task_data string or returns null', () => {
@@ -50,11 +58,12 @@ test('parseTaskInnerData: safely parses task_data string or returns null', () =>
   assert.equal(parseTaskInnerData(''), null);
   assert.equal(parseTaskInnerData('not json'), null);
 
+  // Fixture stores pair bound at create_task
   const innerStr = JSON.stringify({
+    pair: 'ETHUSDC',
     prompt: 'ETH price',
     reference_value: '2478',
     tolerance_bps: 100,
-    pair: 'ETHUSDC',
   });
   const parsed = parseTaskInnerData(innerStr);
   assert.ok(parsed !== null);
@@ -62,9 +71,11 @@ test('parseTaskInnerData: safely parses task_data string or returns null', () =>
   assert.equal(parsed.reference_value, '2478');
 });
 
-test('parseVerdictSafely: handles PENDING, invalid JSON and valid verdict object', () => {
+test('parseVerdictSafely: handles PENDING, invalid JSON and valid verdict object or string', () => {
   assert.equal(parseVerdictSafely('PENDING'), null);
   assert.equal(parseVerdictSafely('not json'), null);
+  assert.equal(parseVerdictSafely(null), null);
+  assert.equal(parseVerdictSafely(undefined), null);
 
   const verdictObj = {
     accepted: true,
@@ -77,12 +88,24 @@ test('parseVerdictSafely: handles PENDING, invalid JSON and valid verdict object
     max_spread_bps: 200,
     dropped_sources: [{ name: 'okx', reason: 'http_429' }],
   };
-  const parsed = parseVerdictSafely(JSON.stringify(verdictObj));
-  assert.deepEqual(parsed, verdictObj);
+  // Must accept BOTH an already parsed object and a JSON string
+  const parsedFromString = parseVerdictSafely(JSON.stringify(verdictObj));
+  assert.deepEqual(parsedFromString, verdictObj);
+
+  const parsedFromObject = parseVerdictSafely(verdictObj);
+  assert.deepEqual(parsedFromObject, verdictObj);
 });
 
 test('mapContractError: handles bare error string and nested SDK error', () => {
   // 1. Bare strings (exact contract strings)
+  assert.equal(
+    mapContractError('pair is required'),
+    'Trading pair is required (e.g. ETHUSDC).'
+  );
+  assert.equal(
+    mapContractError('relayer returned a different trading pair'),
+    'Evaluation failed: relayer returned a different trading pair.'
+  );
   assert.equal(
     mapContractError('only the task creator can dispute'),
     'Unauthorized: only the task creator can dispute this task.'

@@ -107,11 +107,16 @@ export function parseTaskInnerData(dataStr) {
 
 /**
  * Safely parses the verdict field from get_task.
- * Returns null if PENDING or unparseable, otherwise returns the object.
+ * Accepts both an already-parsed verdict object and a JSON string.
+ * Returns null if PENDING, null, or unparseable, otherwise returns the verdict object.
  */
-export function parseVerdictSafely(verdictStr) {
-  if (typeof verdictStr !== 'string') return null;
-  const trimmed = verdictStr.trim();
+export function parseVerdictSafely(verdict) {
+  if (verdict === null || verdict === undefined) return null;
+  if (typeof verdict === 'object') {
+    return verdict;
+  }
+  if (typeof verdict !== 'string') return null;
+  const trimmed = verdict.trim();
   if (trimmed === 'PENDING' || !trimmed.startsWith('{')) {
     return null;
   }
@@ -140,6 +145,8 @@ const KNOWN_ERROR_MAP = [
   { match: 'max_spread_bps must be between 1 and 10000', userMessage: 'Max spread must be between 1 and 10000 bps.' },
   { match: 'only completed tasks can be disputed', userMessage: 'Only completed tasks (evaluated) can be disputed.' },
   { match: 'only the task creator can dispute', userMessage: 'Unauthorized: only the task creator can dispute this task.' },
+  { match: 'pair is required', userMessage: 'Trading pair is required (e.g. ETHUSDC).' },
+  { match: 'relayer returned a different trading pair', userMessage: 'Evaluation failed: relayer returned a different trading pair.' },
   { match: 'relayer returned an invalid price', userMessage: 'Evaluation failed: relayer returned an invalid price.' },
   { match: 'spread too wide', userMessage: 'Evaluation failed: quote spread among sources is too wide.' },
   { match: 'task is not open', userMessage: 'Task is not open for submission.' },
