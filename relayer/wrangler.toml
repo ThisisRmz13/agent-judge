@@ -1,3 +1,8 @@
-name = "agent-judge"
+# The live v1 relayer is deployed as `agent-judge` and its on-chain evidence
+# depends on that URL, so this Worker must keep its own name.
+name = "agent-judge-v2"
 main = "worker.js"
 compatibility_date = "2026-08-25"
+
+[vars]
+QUOTE_MODE = "live"

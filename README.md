@@ -2,17 +2,20 @@
 
 A GenLayer Intelligent Contract that evaluates agent answers against an external market quote while keeping the final verdict and reputation logic on-chain.
 
-## Live relayer
+## Relayer
 
-The relayer runs as a Netlify Function next to the frontend:
+The relayer is a multi-source Cloudflare Worker (`relayer/worker.js`, deployed
+as `agent-judge-v2` so the live v1 Worker named `agent-judge` is never
+overwritten):
 
-- Site: `https://agentjudge.netlify.app`
-- Quote: `https://agentjudge.netlify.app/quote?pair=ETH/USDC&reference=1900`
-- Health: `https://agentjudge.netlify.app/health`
+- `GET /health` reports the mode, the minimum source count and the provider order.
+- `GET /quote?pair=ETH/USDC&reference=1900` returns the per-source prices, the
+  median, the spread and every dropped source with its reason.
 
-`netlify.toml` maps `/quote` and `/health` to `netlify/functions/`, so the
-frontend and the relayer deploy together. Deploy the contract with
-`https://agentjudge.netlify.app` as the `relayer_url` constructor argument.
+Netlify now builds and serves the frontend only; `netlify.toml` no longer
+defines functions or `/quote` and `/health` redirects. The Worker URL is recorded
+in `docs/v2-notes.md` once it is deployed, and the contract's default
+`relayer_url` is only repointed after that.
 
 ## Quality-bar mapping
 
@@ -26,7 +29,7 @@ The core evaluation path is implemented as a Python GenLayer Intelligent Contrac
 
 **3. Live or authoritative data path**
 
-The relayer provides the external quote boundary. Mock mode remains available for local development, while the deployed Netlify Function serves live quotes.
+The relayer provides the external quote boundary. Mock mode remains available for local development, while the deployed Cloudflare Worker serves live quotes.
 
 **4. Consensus-aware design**
 
@@ -67,14 +70,14 @@ npm install
 npm start
 ```
 
-The local default mode is mock. The Netlify Function runs the live adapter (`QUOTE_MODE=live`, the deployed default).
+The local default mode is mock. The deployed Worker runs the live adapter (`QUOTE_MODE=live` in `relayer/wrangler.toml`).
 
 ## GenLayer Studio
 
 Load `contracts/agent_judge.py` into Studio and deploy it with:
 
 ```text
-AgentJudge("https://agentjudge.netlify.app")
+AgentJudge("<worker-url>")   # the deployed agent-judge-v2 Worker URL
 ```
 
 Then exercise:

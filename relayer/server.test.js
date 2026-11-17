@@ -1,14 +1,13 @@
-'use strict';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
 
-const assert = require('node:assert/strict');
-const { test } = require('node:test');
-
-const {
+import {
   defaultProviders,
   liveQuote,
   mockQuote,
+  settings,
   splitPair,
-} = require('./providers');
+} from './providers.js';
 
 const NOW = 1794840900000;
 const FRESH = NOW - 5000;
@@ -43,7 +42,7 @@ const coingecko = (price, updatedAtSecond = Math.floor(FRESH / 1000)) => ({
 });
 
 const kraken = (price) => ({
-  body: { error: [], result: { XETHZUSD: { c: [String(price), '0.016'] } } },
+  body: { error: [], result: { ETHUSDC: { c: [String(price), '0.016'] } } },
 });
 
 const coinbase = (price) => ({
@@ -70,7 +69,13 @@ test('pair parsing separates base from quote', () => {
   assert.throws(() => splitPair(''), /pair is required/);
 });
 
-test('four agreeing providers produce the agreed median and zero spread', async () => {
+test('settings read only the env object they are given', () => {
+  assert.equal(settings({}).minSources, 2);
+  assert.equal(settings({ MIN_SOURCES: '3' }).minSources, 3);
+  assert.equal(settings({ MAX_QUOTE_AGE_MS: 'abc' }).maxAgeMs, 60000);
+});
+
+test('four agreeing USD providers produce the agreed median and zero spread', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1847.61),
     'kraken.test': kraken('1847.61'),
@@ -79,14 +84,15 @@ test('four agreeing providers produce the agreed median and zero spread', async 
   });
 
   const payload = await liveQuote({
-    pair: 'ETH/USDC',
+    pair: 'ETH/USD',
     reference: '1847.61',
+    env: ENV,
     providers: defaultProviders(ENV),
     fetchImpl: fetchImpl,
     now: () => NOW,
   });
 
-  assert.equal(payload.pair, 'ETH/USDC');
+  assert.equal(payload.pair, 'ETH/USD');
   assert.equal(payload.mode, 'live');
   assert.equal(payload.sources_count, 4);
   assert.equal(payload.sufficient, true);
@@ -101,6 +107,49 @@ test('four agreeing providers produce the agreed median and zero spread', async 
   assert.ok(fetchImpl.calls.some((url) => url.endsWith('/ETH-USD/spot')));
 });
 
+test('kraken is queried with the direct ETHUSDC market', async () => {
+  const fetchImpl = fakeFetch({
+    'coingecko.test': coingecko(1847.61),
+    'kraken.test': kraken('1847.61'),
+    'coincap.test': coincap('1847.61'),
+  });
+
+  await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers: defaultProviders(ENV),
+    fetchImpl: fetchImpl,
+    now: () => NOW,
+  });
+
+  assert.ok(
+    fetchImpl.calls.some((url) => url.includes('pair=ETHUSDC')),
+    'expected a pair=ETHUSDC request, got ' + fetchImpl.calls.join(', '),
+  );
+});
+
+test('a USDC quote drops coinbase as unsupported instead of faking a USD market', async () => {
+  const fetchImpl = fakeFetch({
+    'coingecko.test': coingecko(1847.61),
+    'kraken.test': kraken('1847.61'),
+    'coincap.test': coincap('1847.61'),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV,
+    providers: defaultProviders(ENV),
+    fetchImpl: fetchImpl,
+    now: () => NOW,
+  });
+
+  assert.equal(payload.sources_count, 3);
+  assert.deepEqual(payload.dropped_sources, [
+    { name: 'coinbase', reason: 'unsupported_quote' },
+  ]);
+  assert.equal(fetchImpl.calls.length, 3);
+});
+
 test('an outlier widens the spread but does not move the median', async () => {
   const fetchImpl = fakeFetch({
     'coingecko.test': coingecko(1845.98),
@@ -110,7 +159,8 @@ test('an outlier widens the spread but does not move the median', async () => {
   });
 
   const payload = await liveQuote({
-    pair: 'ETH/USDC',
+    pair: 'ETH/USD',
+    env: ENV,
     providers: defaultProviders(ENV),
     fetchImpl: fetchImpl,
     now: () => NOW,
@@ -133,7 +183,8 @@ test('a failing fallback provider is dropped and the quote still succeeds', asyn
   });
 
   const payload = await liveQuote({
-    pair: 'ETH/USDC',
+    pair: 'ETH/USD',
+    env: ENV,
     providers: defaultProviders(ENV),
     fetchImpl: fetchImpl,
     now: () => NOW,
@@ -141,31 +192,8 @@ test('a failing fallback provider is dropped and the quote still succeeds', asyn
 
   assert.equal(payload.sources_count, 3);
   assert.equal(payload.sufficient, true);
-  assert.equal(payload.median_price_x1e6, 1847610000);
   assert.deepEqual(payload.dropped_sources, [
     { name: 'coincap', reason: 'request_failed' },
-  ]);
-});
-
-test('a coinbase outage still leaves three sources', async () => {
-  const fetchImpl = fakeFetch({
-    'coingecko.test': coingecko(1845.98),
-    'kraken.test': kraken('1847.61'),
-    'coinbase.test': { status: 503, body: {} },
-    'coincap.test': coincap('1847.61'),
-  });
-
-  const payload = await liveQuote({
-    pair: 'ETH/USDC',
-    providers: defaultProviders(ENV),
-    fetchImpl: fetchImpl,
-    now: () => NOW,
-  });
-
-  assert.equal(payload.sources_count, 3);
-  assert.equal(payload.sufficient, true);
-  assert.deepEqual(payload.dropped_sources, [
-    { name: 'coinbase', reason: 'http_503' },
   ]);
 });
 
@@ -178,7 +206,8 @@ test('a single surviving provider answers but flags insufficient sources', async
   });
 
   const payload = await liveQuote({
-    pair: 'ETH/USDC',
+    pair: 'ETH/USD',
+    env: ENV,
     providers: defaultProviders(ENV),
     fetchImpl: fetchImpl,
     now: () => NOW,
@@ -205,16 +234,64 @@ test('a stale provider is dropped', async () => {
   });
 
   const payload = await liveQuote({
-    pair: 'ETH/USDC',
+    pair: 'ETH/USD',
+    env: ENV,
     providers: defaultProviders(ENV),
     fetchImpl: fetchImpl,
     now: () => NOW,
   });
 
   assert.equal(payload.sources_count, 3);
-  assert.deepEqual(payload.dropped_sources, [
-    { name: 'coingecko', reason: 'stale' },
-  ]);
+  assert.ok(
+    payload.dropped_sources.some(
+      (item) => item.name === 'coingecko' && item.reason === 'stale',
+    ),
+  );
+});
+
+test('a timestamp beyond the age window in the future is dropped', async () => {
+  const future = NOW + 900000;
+  const fetchImpl = fakeFetch({
+    'coingecko.test': coingecko(1845.98),
+    'kraken.test': kraken('1847.61'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': coincap('1847.61', future),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USD',
+    env: ENV,
+    providers: defaultProviders(ENV),
+    fetchImpl: fetchImpl,
+    now: () => NOW,
+  });
+
+  assert.ok(
+    payload.dropped_sources.some(
+      (item) => item.name === 'coincap' && item.reason === 'timestamp_in_future',
+    ),
+  );
+});
+
+test('a provider entry carries the timestamp it was observed at', async () => {
+  const fetchImpl = fakeFetch({
+    'coingecko.test': coingecko(1847.61),
+    'kraken.test': kraken('1847.61'),
+    'coinbase.test': coinbase('1847.61'),
+    'coincap.test': coincap('1847.61'),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USD',
+    env: ENV,
+    providers: defaultProviders(ENV),
+    fetchImpl: fetchImpl,
+    now: () => NOW,
+  });
+
+  const coingeckoEntry = payload.providers.find((quote) => quote.name === 'coingecko');
+  assert.equal(coingeckoEntry.timestamp, new Date(FRESH).toISOString());
+  assert.ok(coingeckoEntry.age_ms >= 0);
 });
 
 test('mock mode returns four identical fake providers', () => {

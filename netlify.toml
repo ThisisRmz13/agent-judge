@@ -1,22 +1,10 @@
+# Netlify now serves the frontend build only. The relayer moved to a Cloudflare
+# Worker (relayer/worker.js, deployed as agent-judge-v2), so /quote and /health
+# are no longer Netlify Functions or Netlify redirects.
+
 [build]
   command = "cd frontend && npm install && npm run build"
   publish = "frontend/dist"
-
-[functions]
-  directory = "netlify/functions"
-  node_bundler = "esbuild"
-
-[[redirects]]
-  from = "/quote"
-  to = "/.netlify/functions/quote"
-  status = 200
-  force = true
-
-[[redirects]]
-  from = "/health"
-  to = "/.netlify/functions/health"
-  status = 200
-  force = true
 
 [[redirects]]
   from = "/*"

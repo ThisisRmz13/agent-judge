@@ -1,12 +1,13 @@
-const express = require('express');
+// Local development server for the AgentJudge relayer.
+//
+// The Cloudflare Worker (worker.js) is the deployed relayer; this Express
+// server exists so the frontend and the tests can run against the same
+// providers.js module locally. It is the only entry point that hands
+// process.env to providers.js, which keeps that module Worker-safe.
 
-const {
-  MIN_SOURCES,
-  MOCK_PRICE_X1E6,
-  liveQuote,
-  mockQuote,
-  splitPair,
-} = require('./providers');
+import express from 'express';
+
+import { liveQuote, mockQuote, settings, splitPair } from './providers.js';
 
 const app = express();
 app.use(express.json());
@@ -18,14 +19,15 @@ function json(res, status, body) {
   res.status(status).type('application/json').send(JSON.stringify(body));
 }
 
-app.get('/health', (_req, res) =>
+app.get('/health', (_req, res) => {
+  const config = settings(process.env);
   json(res, 200, {
     ok: true,
     mode: MODE,
-    min_sources: MIN_SOURCES,
+    min_sources: config.minSources,
     providers: ['coingecko', 'kraken', 'coinbase', 'coincap'],
-  }),
-);
+  });
+});
 
 app.get('/quote', async (req, res) => {
   const requestedPair = String(req.query.pair || 'ETH/USDC');
@@ -42,19 +44,15 @@ app.get('/quote', async (req, res) => {
   }
 
   if (MODE === 'mock') {
-    return json(
-      res,
-      200,
-      mockQuote({
-        pair: parts.display,
-        reference,
-        mockPriceX1E6: MOCK_PRICE_X1E6,
-      }),
-    );
+    return json(res, 200, mockQuote({ pair: parts.display, reference: reference, env: process.env }));
   }
 
   try {
-    const payload = await liveQuote({ pair: parts.display, reference });
+    const payload = await liveQuote({
+      pair: parts.display,
+      reference: reference,
+      env: process.env,
+    });
     if (payload.sources_count === 0) {
       return json(res, 502, {
         error: 'no quote provider returned a usable price',

@@ -16,12 +16,19 @@ compared against a recorded starting point.
 
 ## Relayer
 
-- Hosting: Netlify Function of `https://agentjudge.netlify.app` (`/quote` and
-  `/health` via `netlify.toml`). The v1 relayer was deployed at
-  `https://agent-judge-relayer-production.up.railway.app`.
-- `QUOTE_MODE=mock` returns a fixed `MOCK_PRICE_X1E6`.
-- `QUOTE_MODE=live` queries Binance `api.binance.com/api/v3/ticker/price` only.
-- Response shape: `{ pair, reference, price_x1e6, source }`.
+- Hosting: Cloudflare Worker `agent-judge-v2` (`relayer/worker.js` and
+  `relayer/wrangler.toml`). The live v1 relayer stays deployed under the name
+  `agent-judge` and is never overwritten. Netlify builds the frontend only.
+- Shared module: `relayer/providers.js` is used by the Worker, the local Node
+  server and the tests; it reads settings only from an `env` object, never from
+  `process.env`, and it never needs the Cache API.
+- Sources: CoinGecko, Kraken (`ETHUSDC`), Coinbase (USD markets only, so a
+  USDC quote drops it as `unsupported_quote`) and CoinCap as the fourth fallback.
+- `QUOTE_MODE=mock` returns a fixed `MOCK_PRICE_X1E6`; the deployed Worker runs
+  `QUOTE_MODE=live`.
+- Response shape: `{ pair, reference, mode, providers, median_price_x1e6,
+  spread_bps, sources_count, min_sources, sufficient, dropped_sources }`, with a
+  per-provider `timestamp` and `age_ms`.
 
 ## Test baseline
 

@@ -1,26 +1,39 @@
-'use strict';
-
 // Multi-provider spot quote collection for the AgentJudge relayer.
 //
 // Upstream shapes verified by probing the live endpoints on 2026-11-16:
 //   CoinGecko { "ethereum": { "usd": 1845.98, "last_updated_at": 1794840800 } }
-//   Kraken    { "error": [], "result": { "XETHZUSD": { "c": ["1852.67000", "0.016"] } } }
+//   Kraken    { "error": [], "result": { "ETHUSDC": { "c": ["1852.67000", "0.016"] } } }
 //   Coinbase  { "data": { "amount": "1847.155", "base": "ETH", "currency": "USD" } }
 //   CoinCap   { "data": { "id": "ethereum", "priceUsd": "1847.61", "timestamp": 1794840800000 } }
 //
 // Provider order is CoinGecko, Kraken, Coinbase and then CoinCap as the fourth
 // fallback. Binance is deliberately absent: it rejects requests from US-region
-// cloud IPs such as Railway or AWS Lambda (where Netlify Functions run).
+// cloud IPs, and Cloudflare Workers egress from many regions.
 //
-// CoinCap's api.coincap.io host did not resolve while this step was built, so
-// that provider is expected to be dropped until COINCAP_API_URL points at a
+// Kraken is queried with the direct market symbol (ETHUSDC for ETH/USDC).
+// Coinbase only lists USD markets, so a USDC (or any non-USD) quote drops that
+// provider with reason "unsupported_quote": a known limitation of using
+// Coinbase as the third source for the demo pair.
+//
+// CoinCap's api.coincap.io host did not resolve while this was built, so that
+// provider is expected to be dropped until COINCAP_API_URL points at a
 // reachable host. A dropped provider never fails the request: the median and
 // spread are computed from whatever agreeing sources remain.
+//
+// This module is shared by the Cloudflare Worker, the local Node server and the
+// tests, so it never reads process.env at import time. Every setting arrives
+// through options.env, which the caller chooses (process.env in Node, the
+// Worker's env binding in Cloudflare). The Cache API is not available on
+// *.workers.dev, so response caching lives in worker.js as an in-isolate Map.
 
-const MAX_QUOTE_AGE_MS = Number(process.env.MAX_QUOTE_AGE_MS || 60000);
-const MIN_SOURCES = Number(process.env.MIN_SOURCES || 2);
-const UPSTREAM_TIMEOUT_MS = Number(process.env.UPSTREAM_TIMEOUT_MS || 8000);
-const MOCK_PRICE_X1E6 = Number(process.env.MOCK_PRICE_X1E6 || 3200000000);
+export const PROVIDER_ORDER = ['coingecko', 'kraken', 'coinbase', 'coincap'];
+
+export const DEFAULTS = {
+  maxAgeMs: 60000,
+  minSources: 2,
+  upstreamTimeoutMs: 8000,
+  mockPriceX1E6: 3200000000,
+};
 
 const QUOTE_ASSETS = ['USDC', 'USDT', 'USD', 'EUR', 'BTC', 'ETH'];
 
@@ -35,14 +48,29 @@ const COINGECKO_IDS = {
   ADA: 'cardano',
 };
 
-function normalizePair(pair) {
+function readPositive(source, key, fallback) {
+  const raw = source ? source[key] : undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function settings(env = {}) {
+  return {
+    maxAgeMs: readPositive(env, 'MAX_QUOTE_AGE_MS', DEFAULTS.maxAgeMs),
+    minSources: readPositive(env, 'MIN_SOURCES', DEFAULTS.minSources),
+    timeoutMs: readPositive(env, 'UPSTREAM_TIMEOUT_MS', DEFAULTS.upstreamTimeoutMs),
+    mockPriceX1E6: readPositive(env, 'MOCK_PRICE_X1E6', DEFAULTS.mockPriceX1E6),
+  };
+}
+
+export function normalizePair(pair) {
   const source = pair === undefined || pair === null ? 'ETH/USDC' : String(pair);
   const raw = source.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (!raw) throw new Error('pair is required');
   return raw;
 }
 
-function splitPair(pair) {
+export function splitPair(pair) {
   const symbol = normalizePair(pair);
   const quote = QUOTE_ASSETS.find(
     (asset) => symbol.length > asset.length && symbol.endsWith(asset),
@@ -58,22 +86,9 @@ function coingeckoId(base) {
   return COINGECKO_IDS[base] || base.toLowerCase();
 }
 
-function usdEquivalent(quote) {
-  // Kraken lists ETHUSD and Coinbase quotes ETH-USD, so a USDC quote is treated
-  // as its USD peg equivalent to keep both sources usable for the demo pair.
-  return quote === 'USDC' ? 'USD' : quote;
-}
-
-function krakenPair(parts) {
-  return parts.base + usdEquivalent(parts.quote);
-}
-
-function coinbasePair(parts) {
-  return parts.base + '-' + usdEquivalent(parts.quote);
-}
-
-function defaultProviders(env = process.env) {
-  const coingeckoUrl = env.COINGECKO_API_URL || 'https://api.coingecko.com/api/v3/simple/price';
+export function providerDefinitions(env = {}) {
+  const coingeckoUrl =
+    env.COINGECKO_API_URL || 'https://api.coingecko.com/api/v3/simple/price';
   const krakenUrl = env.KRAKEN_API_URL || 'https://api.kraken.com/0/public/Ticker';
   const coinbaseUrl = env.COINBASE_API_URL || 'https://api.coinbase.com/v2/prices';
   const coincapUrl = env.COINCAP_API_URL || 'https://api.coincap.io/v2/assets';
@@ -98,13 +113,14 @@ function defaultProviders(env = process.env) {
     },
     {
       name: 'kraken',
-      url: (parts) => krakenUrl + '?pair=' + encodeURIComponent(krakenPair(parts)),
+      // Kraken's public ticker takes the direct market symbol, so ETH/USDC is
+      // queried as ETHUSDC rather than the legacy XETHZUSD alias.
+      url: (parts) =>
+        krakenUrl + '?pair=' + encodeURIComponent(parts.base + parts.quote),
       parse: (body, _parts, receivedAt) => {
         const result = body && body.result;
         const failed = Array.isArray(body && body.error) && body.error.length > 0;
         if (!result || failed) return { price: NaN, timestampMs: receivedAt };
-        // Kraken names the ticker per market (XETHZUSD for ETHUSD), so the only
-        // stable access path is the single entry of the result object.
         const ticker = Object.values(result)[0];
         if (!ticker || !Array.isArray(ticker.c)) {
           return { price: NaN, timestampMs: receivedAt };
@@ -114,7 +130,11 @@ function defaultProviders(env = process.env) {
     },
     {
       name: 'coinbase',
-      url: (parts) => coinbaseUrl + '/' + encodeURIComponent(coinbasePair(parts)) + '/spot',
+      // Coinbase's spot endpoint only lists USD markets.
+      supports: (parts) => parts.quote === 'USD',
+      unsupportedReason: 'unsupported_quote',
+      url: (parts) =>
+        coinbaseUrl + '/' + encodeURIComponent(parts.base + '-' + parts.quote) + '/spot',
       parse: (body, _parts, receivedAt) => {
         const data = (body && body.data) || {};
         // Coinbase's spot price carries no timestamp; the fetch time stands in.
@@ -136,26 +156,42 @@ function defaultProviders(env = process.env) {
   ];
 }
 
-async function collectProviderQuotes(options = {}) {
+// Kept for callers and tests written before the Worker. env is explicit now so
+// nothing is read from process.env by default.
+export const defaultProviders = providerDefinitions;
+
+export async function collectProviderQuotes(options = {}) {
   const {
     pair,
-    providers = defaultProviders(),
+    env = {},
+    providers = providerDefinitions(env),
     fetchImpl = globalThis.fetch,
     now = Date.now,
-    maxAgeMs = MAX_QUOTE_AGE_MS,
-    timeoutMs = UPSTREAM_TIMEOUT_MS,
+    maxAgeMs = settings(env).maxAgeMs,
+    timeoutMs = settings(env).timeoutMs,
   } = options;
 
   const parts = splitPair(pair);
 
   const results = await Promise.all(
     providers.map(async (provider) => {
+      if (provider.supports && !provider.supports(parts)) {
+        return {
+          name: provider.name,
+          dropped: true,
+          reason: provider.unsupportedReason || 'unsupported_pair',
+        };
+      }
+
       let response;
       try {
         response = await fetchImpl(provider.url(parts), {
           method: 'GET',
           headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+          signal:
+            typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+              ? AbortSignal.timeout(timeoutMs)
+              : undefined,
         });
       } catch (error) {
         return { name: provider.name, dropped: true, reason: 'request_failed' };
@@ -181,8 +217,12 @@ async function collectProviderQuotes(options = {}) {
 
       const stamp = Number(parsed.timestampMs);
       const timestampMs = Number.isFinite(stamp) ? stamp : receivedAt;
-      if (receivedAt - timestampMs > maxAgeMs) {
+      const ageMs = receivedAt - timestampMs;
+      if (ageMs > maxAgeMs) {
         return { name: provider.name, dropped: true, reason: 'stale' };
+      }
+      if (ageMs < -maxAgeMs) {
+        return { name: provider.name, dropped: true, reason: 'timestamp_in_future' };
       }
 
       return {
@@ -192,6 +232,7 @@ async function collectProviderQuotes(options = {}) {
           name: provider.name,
           price_x1e6: Math.round(price * 1e6),
           timestamp: new Date(timestampMs).toISOString(),
+          age_ms: Math.max(0, ageMs),
         },
       };
     }),
@@ -206,7 +247,7 @@ async function collectProviderQuotes(options = {}) {
   };
 }
 
-function median(values) {
+export function median(values) {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((left, right) => left - right);
   const middle = Math.floor(sorted.length / 2);
@@ -218,13 +259,13 @@ function roundTo2(value) {
   return Math.round(value * 100) / 100;
 }
 
-function buildQuotePayload(options = {}) {
+export function buildQuotePayload(options = {}) {
   const {
     pair,
     reference = null,
     quotes = [],
     dropped = [],
-    minSources = MIN_SOURCES,
+    minSources = DEFAULTS.minSources,
     mode = 'live',
   } = options;
 
@@ -249,9 +290,10 @@ function buildQuotePayload(options = {}) {
   };
 }
 
-async function liveQuote(options = {}) {
-  const { pair, reference = null, minSources = MIN_SOURCES } = options;
-  const collected = await collectProviderQuotes(options);
+export async function liveQuote(options = {}) {
+  const { pair, reference = null, env = {} } = options;
+  const minSources = options.minSources || settings(env).minSources;
+  const collected = await collectProviderQuotes({ ...options, env });
   return buildQuotePayload({
     pair: pair,
     reference: reference,
@@ -262,20 +304,22 @@ async function liveQuote(options = {}) {
   });
 }
 
-function mockQuote(options = {}) {
+export function mockQuote(options = {}) {
   const {
     pair = 'ETH/USDC',
     reference = null,
-    mockPriceX1E6 = MOCK_PRICE_X1E6,
-    minSources = MIN_SOURCES,
+    env = {},
+    minSources = settings(env).minSources,
     now = Date.now,
   } = options;
+  const mockPriceX1E6 = options.mockPriceX1E6 || settings(env).mockPriceX1E6;
 
   const timestamp = new Date(now()).toISOString();
-  const quotes = ['coingecko', 'kraken', 'coinbase', 'coincap'].map((name) => ({
+  const quotes = PROVIDER_ORDER.map((name) => ({
     name: name,
     price_x1e6: mockPriceX1E6,
     timestamp: timestamp,
+    age_ms: 0,
     mock: true,
   }));
 
@@ -288,18 +332,3 @@ function mockQuote(options = {}) {
     mode: 'mock',
   });
 }
-
-module.exports = {
-  MAX_QUOTE_AGE_MS,
-  MIN_SOURCES,
-  MOCK_PRICE_X1E6,
-  UPSTREAM_TIMEOUT_MS,
-  buildQuotePayload,
-  collectProviderQuotes,
-  defaultProviders,
-  liveQuote,
-  median,
-  mockQuote,
-  normalizePair,
-  splitPair,
-};
