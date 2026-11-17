@@ -47,9 +47,23 @@ The relayer also rejects stale upstream data before returning a quote.
 
 ## Reputation and disputes
 
-`get_reputation` stores a per-agent successful evaluation count on-chain. A completed task can be disputed only by its creator and only once. A dispute triggers a fresh evaluation. If the new verdict reverses an earlier accepted result, the previous reputation credit is reconciled.
+`get_reputation` stores a per-agent successful evaluation count on-chain. A completed task can be disputed only by its creator. A dispute triggers a fresh evaluation. If the new verdict reverses an earlier accepted result, the previous reputation credit is reconciled.
 
-The MVP has no dispute staking, rate limiting, or bounded dispute window. These remain production hardening items.
+In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect a cooldown window between attempts (`dispute_cooldown_seconds`, default 60 s), and enforce a per-task attempt limit (`max_disputes_per_task`, default 3). A dispute that reverses the verdict refunds the bond via `emit_transfer`; otherwise, the bond remains forfeited to the contract.
+
+## Resolved in v2
+
+- **Pair bound to task at `create_task`**: The trading pair is supplied at task creation (`create_task(prompt, reference_value, tolerance_bps, pair)`) and bound immutably into task storage (`task_data`), preventing pair manipulation during evaluation.
+- **`evaluate(task_id)` and `dispute(task_id)` take no pair**: Both methods retrieve the trading pair directly from the task's state, removing the redundant and spoofable `pair` parameter from caller inputs.
+- **Multi-source verdict view**: The relayer fetches multi-source quotes (Kraken, Bybit, OKX) and computes median and spread; the contract validates freshness per source on the node's local clock, drops outliers, checks spread against `max_spread_bps`, and stores the full structured verdict.
+- **Payable dispute with GEN bond**: `dispute(task_id)` is `@gl.public.write.payable`. A dispute requires a minimum GEN bond (`min_dispute_bond`, default 1 GEN), respects `dispute_cooldown_seconds` (60 s), and is capped at `max_disputes_per_task` (3). If a dispute flips the verdict, the bond is refunded via `emit_transfer`; otherwise, the bond is forfeited to the contract (`forfeited_bonds`).
+- **Enriched `get_task`**: `get_task(task_id)` returns a JSON string where `verdict` is parsed as a JSON object (rather than double-encoded JSON string), and includes `bond` (int) and `last_dispute_time` (int) alongside `disputes` count.
+
+## Honest risks / known limits
+
+1. **Trust assumption (relayer as aggregator)**: The contract does not allowlist individual source names on-chain; the relayer is trusted as an aggregator. The contract enforces the overall trading pair match, per-source freshness/timestamp rules, and parseable prices, but does not verify whether exchange names match an on-chain allowlist.
+2. **Clock skew discrepancy**: `docs/fix_status_report.md` records `CLOCK_SKEW_MS = 5_000` (5 s), whereas the contract code has `CLOCK_SKEW_MS = 300_000` (5 min, inherited from `origin/main`). This discrepancy is unresolved and the 300 s value has **not** been validated on-chain. Quotes up to 300 s in the future relative to the node's local clock are accepted.
+3. **Runner version & GenVM v0.4 migration**: The Depends header specifies an older runner (`# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`). `genvm-linter` reports a newer runner available (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`). GenLayer announced GenVM v0.3 removal in studio-next in favor of v0.4. Because the contract has no `__receive__` or `salt_nonce`, migration is expected to be small (runner hash), but nothing has been migrated or tested on v0.4.
 
 ## Known limitations and future hardening
 

@@ -2,6 +2,17 @@
 
 A GenLayer Intelligent Contract that evaluates agent answers against an external market quote while keeping the final verdict and reputation logic on-chain.
 
+## What's new in v2
+
+> [!NOTE]
+> v2 development is completed on branch `v2` and is **not yet deployed** to Studionet. The contract address in the repository and frontend (`0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`) and the interaction instructions below describe the deployed v1 contract. Live v2 deployment is scheduled for Step 8.
+
+- **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
+- **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.
+- **Payable disputes with GEN bond**: Calling `dispute` requires a minimum GEN bond (`min_dispute_bond`), enforces a cooldown window between attempts (`dispute_cooldown_seconds`), and caps attempts per task (`max_disputes_per_task`).
+- **Multi-source quote validation**: Relayer queries Kraken, Bybit, and OKX simultaneously, returning median and spread. Contract enforces per-source clock freshness and spread limits.
+- **Cross-contract price attestation**: Added `attest_price` and `attest_price_for` for asynchronous callbacks into external contracts such as ProofCourt.
+
 ## Relayer
 
 The relayer is a multi-source Cloudflare Worker (`relayer/worker.js`, deployed

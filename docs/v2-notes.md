@@ -162,6 +162,46 @@ Local evidence:
 
 On-chain evidence is recorded in Step 8.
 
+## v2 Delta vs v1.0.0
+
+### Method Signatures & Interface Changes
+
+1. **`create_task`**:
+   - v1: `create_task(self, prompt: str, reference_value: str, tolerance_bps: int) -> str`
+   - v2: `create_task(self, prompt: str, reference_value: str, tolerance_bps: int, pair: str) -> str`
+   - The trading pair is now provided up front and stored in `task_data`.
+2. **`evaluate`**:
+   - v1: `evaluate(self, task_id: str, pair: str) -> str`
+   - v2: `evaluate(self, task_id: str) -> str`
+   - The `pair` parameter was removed; `evaluate` reads the bound pair from `task_data`.
+3. **`dispute`**:
+   - v1: `dispute(self, task_id: str, pair: str) -> str` (free, non-payable)
+   - v2: `dispute(self, task_id: str) -> str` (`@gl.public.write.payable`)
+   - The `pair` parameter was removed; `dispute` requires a minimum GEN bond (`min_dispute_bond`), respects cooldown, and is bounded by `max_disputes_per_task`.
+4. **`get_task`**:
+   - Output JSON now includes `bond` (int: amount of active dispute bond) and `last_dispute_time` (int: timestamp of last dispute).
+   - In addition, `verdict` in `get_task` returns as a structured JSON object (parsed dict) rather than a nested stringified JSON string when evaluated.
+5. **New Methods**:
+   - `attest_price(pair, claimed_value, tolerance_bps)`: pure price attestation helper.
+   - `attest_price_for(pair, claimed_value, tolerance_bps, callback, escrow_id)`: emits attestation to callback contract (e.g. ProofCourt).
+   - View methods: `get_forfeited_bonds()`, `get_max_spread_bps()`, `get_min_dispute_bond()`, `get_consensus_tolerance_bps()`.
+
+### Known Risks & Discrepancies
+
+1. **Clock skew discrepancy (5 s vs 300 s)**:
+   - `docs/fix_status_report.md` documents `CLOCK_SKEW_MS = 5_000` (5 s).
+   - The contract code and `origin/main` set `CLOCK_SKEW_MS = 300_000` (5 minutes).
+   - This discrepancy is unresolved, and 300 s has **not** been validated on-chain. Quotes up to 300 s in the future relative to the evaluating node's local clock are currently accepted.
+2. **Runner version & GenVM v0.4 migration**:
+   - The Depends header pins runner `# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`.
+   - `genvm-linter` reports a newer runner hash (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`).
+   - GenLayer announced that GenVM v0.3 is deprecated/removed in studio-next in favor of v0.4.
+   - The contract uses no special methods (`__receive__`) or `salt_nonce`, so migration is anticipated to be minimal, but it is unmigrated and untested on v0.4.
+
+### Suggested Future Hardening (No Logic Change in v2)
+
+- **`_normalize_pair` input handling**: Currently `_normalize_pair(pair: str)` assumes a string and does `pair.replace("/", "").replace("-", "").replace("_", "").strip().upper()`. If passed `None` or non-string, it would raise `AttributeError`. Adding `str(pair or "")` defensively is recommended for a future release, but is deliberately omitted in v2 to avoid introducing contract logic changes after verification.
+
 ## Verification commands
 
 ```bash
