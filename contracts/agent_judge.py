@@ -271,15 +271,8 @@ class AgentJudge(gl.Contract):
             self.forfeited_bonds = self.forfeited_bonds + bond
         return verdict_json
 
-    @gl.public.write
-    def attest_price(self, pair: str, claimed_value: str, tolerance_bps: u32) -> str:
-        """Attest a claimed price without creating a task or touching reputation.
-
-        A non-deterministic web fetch needs the equivalence-principle consensus
-        of a write method, so this is not a read-only method. Callers on other
-        contracts reach it with an emitted message, not a synchronous read.
-        """
-        if tolerance_bps == 0 or tolerance_bps > 1000:
+    def _attestation(self, pair: str, claimed_value: str, tolerance_bps: int) -> str:
+        if tolerance_bps < 1 or tolerance_bps > 1000:
             raise gl.vm.UserError("tolerance_bps must be between 1 and 1000")
         claimed = float(claimed_value)
         if claimed <= 0:
@@ -299,6 +292,37 @@ class AgentJudge(gl.Contract):
             "sources_count": quote["sources_count"],
             "dropped_sources": quote["dropped_sources"],
         }, sort_keys=True)
+
+    @gl.public.write
+    def attest_price(self, pair: str, claimed_value: str, tolerance_bps: u32) -> str:
+        """Attest a claimed price without creating a task or touching reputation.
+
+        A non-deterministic web fetch needs the equivalence-principle consensus
+        of a write method, so this is not a read-only method. Callers on other
+        contracts reach it with an emitted message, not a synchronous read.
+        """
+        return self._attestation(pair, claimed_value, int(tolerance_bps))
+
+    @gl.public.write
+    def attest_price_for(
+        self,
+        pair: str,
+        claimed_value: str,
+        tolerance_bps: u32,
+        callback: Address,
+        escrow_id: str,
+    ) -> str:
+        """Attest a price and deliver the result to the calling contract.
+
+        The attestation needs a consensus round, so a caller cannot read it
+        synchronously. This method computes it and emits the result to
+        callback.receive_attestation(escrow_id, attestation_json).
+        """
+        result = self._attestation(pair, claimed_value, int(tolerance_bps))
+        gl.get_contract_at(callback).emit(on="finalized").receive_attestation(
+            escrow_id, result
+        )
+        return result
 
     @gl.public.view
     def get_task(self, task_id: str) -> str:

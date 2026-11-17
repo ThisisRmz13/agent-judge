@@ -86,10 +86,61 @@ Fix (Step 0): `load_contract()` now wraps the loaded class so that every
 - Step 9: merge to `main`, tag `v2.0.0`, GitHub Release.
 - Step 10: submission material prepared, not submitted.
 
+## Cross-contract price escrow (Step 5)
+
+ProofCourt settles an escrow on a price condition instead of LLM arbitration:
+
+1. `ProofCourt.create_escrow(condition, beneficiary, deadline)` funds the escrow.
+2. `ProofCourt.set_attestation_judge(escrow_id, judge)` stores this AgentJudge
+   deployment for that escrow; only the payer may set it.
+3. `ProofCourt.request_price_attestation(escrow_id, pair, claimed_value, tolerance_bps)`
+   (payer or beneficiary only) emits
+   `judge.attest_price_for(pair, claimed_value, tolerance_bps, callback, escrow_id)`.
+4. `AgentJudge.attest_price_for` runs the multi-source consensus and emits the
+   attestation to `callback.receive_attestation(escrow_id, attestation_json)`.
+5. `ProofCourt.receive_attestation` accepts messages only from the stored
+   judge, then releases the funds to the beneficiary when `accepted` is true
+   and refunds the payer otherwise. The raw attestation is kept in the escrow
+   and in the verdict log with stage `attestation`.
+
+`attest_price_for` cannot be read synchronously: a price attestation needs a
+consensus round of its own, so the answer can only arrive as an internal
+message on `finalized`.
+
+The payload AgentJudge emits:
+
+```json
+{
+  "pair": "ETH/USDC",
+  "claimed_value": "1906.94",
+  "tolerance_bps": 100,
+  "reference_price": "1906.94",
+  "deviation_bps": 0.0,
+  "spread_bps": 6.84,
+  "sources_count": 3,
+  "dropped_sources": [],
+  "accepted": true
+}
+```
+
+Local evidence:
+
+- `agent-judge`: `attest_price_for` is covered by the behavioral tests that
+  assert the emitted callback message (pair, escrow id, payload).
+- `ProofCourt`: `tests/direct/test_price_attestation.py` covers the escrow
+  flow, the payload, the release and refund paths, and the rejections for an
+  unauthorized caller, a missing judge and an out-of-range tolerance.
+
+On-chain evidence is recorded in Step 8.
+
 ## Verification commands
 
 ```bash
 python -m pytest -q
 cd relayer && npm test      # added in Step 1
 cd frontend && npm run build # checked in Step 6
+
+# ProofCourt direct-mode tests need Python 3.12: gltest cannot load a
+# contract on 3.14 (pre-existing, unrelated to this contract).
+cd ../ProofCourt && .venv/Scripts/python -m pytest tests/direct -q
 ```

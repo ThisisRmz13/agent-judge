@@ -95,7 +95,7 @@ def test_live_relayer_has_real_upstream_adapters():
 
 def test_attest_price_is_a_pure_attestation_helper():
     src = read_contract()
-    body = src.split('def attest_price', 1)[1].split('@gl.public.view', 1)[0]
+    body = src.split('def _attestation', 1)[1].split('@gl.public.write', 1)[0]
     assert 'self._reference_from_snapshot' in body
     assert 'self.task_data' not in body
     assert 'self.task_verdict' not in body
@@ -104,3 +104,11 @@ def test_attest_price_is_a_pure_attestation_helper():
     assert '"reference_price"' in body
     assert '"sources_count"' in body
     assert '"spread_bps"' in body
+
+
+def test_attest_price_for_delivers_through_an_emitted_message():
+    src = read_contract()
+    body = src.split('def attest_price_for', 1)[1].split('@gl.public.view', 1)[0]
+    assert 'gl.get_contract_at(callback)' in body
+    assert '.emit(on="finalized").receive_attestation(' in body
+    assert 'self._attestation(' in body

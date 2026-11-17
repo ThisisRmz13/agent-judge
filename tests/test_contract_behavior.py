@@ -123,12 +123,30 @@ class _VM:
         pass
 
 
+class _EmitCall:
+    def __init__(self, address, kwargs):
+        self.address = address
+        self.kwargs = kwargs
+
+    def receive_attestation(self, escrow_id, attestation_json):
+        _FakeRuntime.messages.append({
+            "to": self.address,
+            "on": self.kwargs.get("on"),
+            "method": "receive_attestation",
+            "escrow_id": escrow_id,
+            "attestation": attestation_json,
+        })
+
+
 class _TransferProxy:
     def __init__(self, address):
         self.address = address
 
     def emit_transfer(self, value=None, on=None):
         _FakeRuntime.transfers.append({"to": self.address, "value": int(value)})
+
+    def emit(self, value=None, on=None):
+        return _EmitCall(self.address, {"value": value, "on": on})
 
 
 class _FakeRuntime:
@@ -150,8 +168,14 @@ class _FakeRuntime:
 
     transfers = []
 
+    messages = []
+
     @staticmethod
     def ContractAt(address):
+        return _TransferProxy(address)
+
+    @staticmethod
+    def get_contract_at(address):
         return _TransferProxy(address)
 
 
@@ -217,6 +241,10 @@ def set_now(seconds):
 def set_bond(value):
     _FakeRuntime.message.value = value
     _FakeRuntime.transfers = []
+
+
+def reset_messages():
+    _FakeRuntime.messages = []
 
 
 def new_contract(**overrides):
@@ -598,3 +626,36 @@ def test_attest_price_does_not_touch_tasks_or_reputation():
     assert task["verdict"] == "PENDING"
     assert task["status"] == 0
     assert contract.get_reputation("agent-a") == 0
+
+
+def test_attest_price_for_emits_the_attestation_to_the_callback():
+    set_quote(AGREEING)
+    contract = new_contract()
+    reset_messages()
+
+    result = json.loads(
+        contract.attest_price_for(
+            "ETH/USDC", "1906.94", 100, _Address("0xproofcourt"), "escrow-7"
+        )
+    )
+
+    assert result["accepted"] is True
+    assert len(_FakeRuntime.messages) == 1
+    message = _FakeRuntime.messages[0]
+    assert message["to"] == _Address("0xproofcourt")
+    assert message["on"] == "finalized"
+    assert message["method"] == "receive_attestation"
+    assert message["escrow_id"] == "escrow-7"
+    assert json.loads(message["attestation"])["accepted"] is True
+
+
+def test_attest_price_for_emits_a_rejection_for_a_bad_claim():
+    set_quote(AGREEING)
+    contract = new_contract()
+    reset_messages()
+
+    contract.attest_price_for(
+        "ETH/USDC", "2500", 100, _Address("0xproofcourt"), "escrow-8"
+    )
+
+    assert json.loads(_FakeRuntime.messages[0]["attestation"])["accepted"] is False
