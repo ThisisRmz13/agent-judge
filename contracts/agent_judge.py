@@ -91,16 +91,27 @@ class AgentJudge(gl.Contract):
         self.consensus_tolerance_bps = u32(consensus_tolerance_bps)
         self.forfeited_bonds = u256(0)
 
+    def _normalize_pair(self, pair: str) -> str:
+        normalized = ""
+        for character in str(pair).upper():
+            if ("A" <= character <= "Z") or ("0" <= character <= "9"):
+                normalized += character
+        return normalized
+
     @gl.public.write
-    def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32) -> str:
+    def create_task(self, prompt: str, reference_value: str, tolerance_bps: u32, pair: str) -> str:
         if tolerance_bps == 0 or tolerance_bps > 1000:
             raise gl.vm.UserError("tolerance_bps must be between 1 and 1000")
+        normalized_pair = self._normalize_pair(pair)
+        if normalized_pair == "":
+            raise gl.vm.UserError("pair is required")
         task_id = "task-" + str(self.task_nonce)
         self.task_nonce += u64(1)
         self.task_data[task_id] = json.dumps({
             "prompt": prompt,
             "reference_value": reference_value,
             "tolerance_bps": int(tolerance_bps),
+            "pair": normalized_pair,
         }, sort_keys=True)
         self.task_status[task_id] = u8(1)  # OPEN
         self.task_creator[task_id] = gl.message.sender_address
@@ -171,6 +182,10 @@ class AgentJudge(gl.Contract):
         response = gl.nondet.web.request(url, method="GET")
         body = response.body.decode("utf-8")
         data = json.loads(body)
+        returned_pair = self._normalize_pair(str(data.get("pair", "")))
+        requested_pair = self._normalize_pair(pair)
+        if returned_pair != requested_pair:
+            raise gl.vm.UserError("relayer returned a different trading pair")
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         providers = []
         dropped = []
@@ -200,7 +215,7 @@ class AgentJudge(gl.Contract):
         # Provider clocks are excluded on purpose: they differ between validators
         # and would make the equivalence comparison fail for honest nodes.
         return json.dumps({
-            "pair": str(data["pair"]),
+            "pair": returned_pair,
             "providers": providers,
             "dropped": dropped,
         }, sort_keys=True)
@@ -240,9 +255,10 @@ class AgentJudge(gl.Contract):
                 return False
             try:
                 own_snapshot = self._fetch_snapshot(pair, reference_value)
-                if json.loads(leader_snapshot).get("pair") != pair:
+                norm_pair = self._normalize_pair(pair)
+                if self._normalize_pair(str(json.loads(leader_snapshot).get("pair", ""))) != norm_pair:
                     return False
-                if json.loads(own_snapshot).get("pair") != pair:
+                if self._normalize_pair(str(json.loads(own_snapshot).get("pair", ""))) != norm_pair:
                     return False
                 leader_outcome = self._quote_outcome(
                     leader_snapshot, tolerance_bps, expected_value
@@ -330,8 +346,9 @@ class AgentJudge(gl.Contract):
             "dropped_sources": dropped_sources,
         }
 
-    def _evaluate(self, task_id: str, pair: str) -> str:
+    def _evaluate(self, task_id: str) -> str:
         task = json.loads(self.task_data[task_id])
+        pair = task["pair"]
         answer = float(self.task_answer[task_id])
         reference = float(task["reference_value"])
         tolerance_bps = int(task["tolerance_bps"])
@@ -381,13 +398,13 @@ class AgentJudge(gl.Contract):
         return self.task_verdict[task_id]
 
     @gl.public.write
-    def evaluate(self, task_id: str, pair: str) -> str:
+    def evaluate(self, task_id: str) -> str:
         if self.task_status.get(task_id, u8(0)) != u8(2):
             raise gl.vm.UserError("task must have a submitted answer")
-        return self._evaluate(task_id, pair)
+        return self._evaluate(task_id)
 
     @gl.public.write.payable
-    def dispute(self, task_id: str, pair: str) -> str:
+    def dispute(self, task_id: str) -> str:
         if self.task_creator.get(task_id, Address("0x0000000000000000000000000000000000000000")) != gl.message.sender_address:
             raise gl.vm.UserError("only the task creator can dispute")
         status = self.task_status.get(task_id, u8(0))
@@ -418,7 +435,7 @@ class AgentJudge(gl.Contract):
         self.last_dispute_time[task_id] = now
         self.dispute_bonds[task_id] = self.dispute_bonds.get(task_id, u256(0)) + bond
 
-        verdict_json = self._evaluate(task_id, pair)
+        verdict_json = self._evaluate(task_id)
         new_accepted = bool(json.loads(verdict_json).get("accepted", False))
 
         if new_accepted != old_accepted:
@@ -489,6 +506,12 @@ class AgentJudge(gl.Contract):
 
     @gl.public.view
     def get_task(self, task_id: str) -> str:
+        verdict = self.task_verdict.get(task_id, "PENDING")
+        if verdict != "PENDING":
+            try:
+                verdict = json.loads(verdict)
+            except Exception:
+                pass
         return json.dumps({
             "task_id": task_id,
             "data": self.task_data.get(task_id, ""),
@@ -496,7 +519,7 @@ class AgentJudge(gl.Contract):
             "creator": str(self.task_creator.get(task_id, Address("0x0000000000000000000000000000000000000000"))),
             "agent": self.task_agent.get(task_id, ""),
             "answer": self.task_answer.get(task_id, ""),
-            "verdict": self.task_verdict.get(task_id, "PENDING"),
+            "verdict": verdict,
             "disputes": int(self.dispute_count.get(task_id, u32(0))),
             "bond": int(self.dispute_bonds.get(task_id, u256(0))),
             "last_dispute_time": int(self.last_dispute_time.get(task_id, u64(0))),

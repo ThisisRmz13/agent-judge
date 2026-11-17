@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import pytest
 import sys
 import types
 from pathlib import Path
@@ -297,27 +298,28 @@ def new_contract(**overrides):
     return AgentJudge(RELAYER, **overrides)
 
 
-def create_and_answer(contract, answer, agent="agent-a", tolerance=100):
-    task_id = contract.create_task("ETH price", "1906.94", tolerance)
+def create_and_answer(contract, answer, agent="agent-a", tolerance=100, pair="ETH/USDC"):
+    task_id = contract.create_task("ETH price", "1906.94", tolerance, pair)
     contract.submit_answer(task_id, answer, agent)
     return task_id
 
 
 def stored_verdict(contract, task_id):
-    return json.loads(json.loads(contract.get_task(task_id))["verdict"])
+    verdict = json.loads(contract.get_task(task_id))["verdict"]
+    return verdict if isinstance(verdict, dict) else json.loads(verdict)
 
 
-def expected_error(contract, task_id, pair="ETH/USDC"):
+def expected_error(contract, task_id):
     try:
-        contract.evaluate(task_id, pair)
+        contract.evaluate(task_id)
     except _FakeRuntime.vm.UserError as exc:
         return str(exc)
     return ""
 
 
-def dispute_error(contract, task_id, pair="ETH/USDC"):
+def dispute_error(contract, task_id):
     try:
-        contract.dispute(task_id, pair)
+        contract.dispute(task_id)
     except _FakeRuntime.vm.UserError as exc:
         return str(exc)
     return ""
@@ -328,7 +330,7 @@ def test_scenario_accepted_answer_credits_reputation():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    verdict = contract.evaluate(task_id, "ETH/USDC")
+    verdict = contract.evaluate(task_id)
 
     assert '"accepted": true' in verdict
     assert contract.get_reputation("agent-a") == 1
@@ -339,7 +341,7 @@ def test_scenario_wrong_answer_does_not_credit_reputation():
     contract = new_contract()
     task_id = create_and_answer(contract, "2500", "agent-b")
 
-    verdict = contract.evaluate(task_id, "ETH/USDC")
+    verdict = contract.evaluate(task_id)
 
     assert '"accepted": false' in verdict
     assert contract.get_reputation("agent-b") == 0
@@ -351,15 +353,12 @@ def test_scenario_dispute_requires_creator_and_respects_cooldown():
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94", "agent-c")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     _FakeRuntime.message.sender_address = _Address("attacker")
 
     try:
-        contract.dispute(
-            task_id,
-            "ETH/USDC",
-        )
+        contract.dispute(task_id)
         assert False, "unauthorized dispute must fail"
 
     except _FakeRuntime.vm.UserError as exc:
@@ -368,16 +367,10 @@ def test_scenario_dispute_requires_creator_and_respects_cooldown():
     _FakeRuntime.message.sender_address = _Address("creator")
     set_bond(BOND)
 
-    contract.dispute(
-        task_id,
-        "ETH/USDC",
-    )
+    contract.dispute(task_id)
 
     try:
-        contract.dispute(
-            task_id,
-            "ETH/USDC",
-        )
+        contract.dispute(task_id)
 
         assert False, "a second dispute inside the cooldown must fail"
 
@@ -391,17 +384,14 @@ def test_scenario_verdict_reversal_removes_prior_reputation_credit():
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94", "agent-d")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     assert contract.get_reputation("agent-d") == 1
 
     set_quote(FLIPPED)
     set_bond(BOND)
 
-    contract.dispute(
-        task_id,
-        "ETH/USDC",
-    )
+    contract.dispute(task_id)
 
     assert contract.get_reputation("agent-d") == 0
     assert stored_verdict(contract, task_id)["accepted"] is False
@@ -412,7 +402,7 @@ def test_three_agreeing_sources_are_accepted_with_zero_spread():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
     verdict = stored_verdict(contract, task_id)
 
     assert verdict["accepted"] is True
@@ -443,7 +433,7 @@ def test_outlier_is_dropped_before_spread_is_computed():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
     verdict = stored_verdict(contract, task_id)
 
     # Raw min/max across all three sources would be ~2500 bps and would breach
@@ -491,12 +481,12 @@ def test_answer_just_inside_and_just_outside_tolerance():
 
     inside = new_contract()
     inside_id = create_and_answer(inside, "{:.6f}".format(1906.94 * 1.0099))
-    inside.evaluate(inside_id, "ETH/USDC")
+    inside.evaluate(inside_id)
     assert stored_verdict(inside, inside_id)["accepted"] is True
 
     outside = new_contract()
     outside_id = create_and_answer(outside, "{:.6f}".format(1906.94 * 1.0101))
-    outside.evaluate(outside_id, "ETH/USDC")
+    outside.evaluate(outside_id)
     assert stored_verdict(outside, outside_id)["accepted"] is False
 
 
@@ -505,7 +495,7 @@ def test_max_spread_bps_is_contract_state():
 
     default_contract = new_contract()
     default_id = create_and_answer(default_contract, "1910")
-    default_contract.evaluate(default_id, "ETH/USDC")
+    default_contract.evaluate(default_id)
     assert stored_verdict(default_contract, default_id)["accepted"] is True
     assert stored_verdict(default_contract, default_id)["spread_bps"] > 100
     assert default_contract.get_max_spread_bps() == 200
@@ -521,7 +511,7 @@ def test_dispute_requires_a_minimum_bond():
     contract = new_contract()
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_bond(0)
 
@@ -534,7 +524,7 @@ def test_dispute_with_too_small_bond_is_rejected():
     contract = new_contract()
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_bond(BOND - 1)
 
@@ -548,12 +538,12 @@ def test_successful_dispute_refunds_the_bond():
     contract = new_contract()
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_quote(FLIPPED)
     set_bond(BOND)
 
-    contract.dispute(task_id, "ETH/USDC")
+    contract.dispute(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is False
     assert _FakeRuntime.transfers == [{"to": _Address("creator"), "value": BOND}]
@@ -566,11 +556,11 @@ def test_failed_dispute_forfeits_the_bond():
     contract = new_contract()
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_bond(BOND)
 
-    contract.dispute(task_id, "ETH/USDC")
+    contract.dispute(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is True
     assert _FakeRuntime.transfers == []
@@ -583,10 +573,10 @@ def test_cooldown_blocks_a_second_dispute():
     contract = new_contract()
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_bond(BOND)
-    contract.dispute(task_id, "ETH/USDC")
+    contract.dispute(task_id)
 
     set_now(NOW + 10)
     set_bond(BOND)
@@ -605,14 +595,68 @@ def test_max_disputes_per_task_is_enforced():
     contract = new_contract(dispute_cooldown_seconds=0, max_disputes_per_task=2)
     set_now(NOW)
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     set_bond(BOND)
-    contract.dispute(task_id, "ETH/USDC")
-    contract.dispute(task_id, "ETH/USDC")
+    contract.dispute(task_id)
+    contract.dispute(task_id)
 
     assert json.loads(contract.get_task(task_id))["disputes"] == 2
     assert dispute_error(contract, task_id) == "dispute limit reached"
+
+
+def test_task_bound_pair_is_used_for_evaluation():
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    # create_task with explicit pair "ETH/USDC"
+    task_id = contract.create_task("ETH price", "1906.94", 100, "ETH/USDC")
+    contract.submit_answer(task_id, "1906.94", "agent-a")
+    # evaluate takes NO pair argument, uses task's bound pair
+    contract.evaluate(task_id)
+    task_data = json.loads(contract.get_task(task_id))
+    # get_task returns verdict as parsed object (not double JSON encoded)
+    assert isinstance(task_data["verdict"], dict)
+    assert task_data["verdict"]["accepted"] is True
+    inner_data = json.loads(task_data["data"])
+    assert inner_data["pair"] == "ETHUSDC"
+
+    # Task created with a different pair fails because relayer returned ETH/USDC
+    btc_task = contract.create_task("BTC price", "60000", 100, "BTC/USDC")
+    contract.submit_answer(btc_task, "60000", "agent-b")
+    with pytest.raises(_FakeRuntime.vm.UserError, match="different trading pair"):
+        contract.evaluate(btc_task)
+
+
+def test_evaluate_and_dispute_have_no_pair_param():
+    contract = new_contract()
+    import inspect
+    eval_sig = inspect.signature(contract.evaluate)
+    dispute_sig = inspect.signature(contract.dispute)
+    assert list(eval_sig.parameters.keys()) == ["task_id"]
+    assert list(dispute_sig.parameters.keys()) == ["task_id"]
+
+    task_id = contract.create_task("ETH price", "1906.94", 100, "ETH/USDC")
+    contract.submit_answer(task_id, "1906.94", "agent-a")
+    with pytest.raises(TypeError):
+        contract.evaluate(task_id, "BTC/USDC")
+    with pytest.raises(TypeError):
+        contract.dispute(task_id, "BTC/USDC")
+
+
+def test_create_task_rejects_empty_or_invalid_pair():
+    contract = new_contract()
+    try:
+        contract.create_task("ETH price", "1906.94", 100, "")
+        assert False, "empty pair must fail"
+    except _FakeRuntime.vm.UserError as exc:
+        assert str(exc) == "pair is required"
+
+    try:
+        contract.create_task("ETH price", "1906.94", 100, "   ")
+        assert False, "blank pair must fail"
+    except _FakeRuntime.vm.UserError as exc:
+        assert str(exc) == "pair is required"
 
 
 def test_attest_price_accepts_a_claim_within_tolerance():
@@ -725,7 +769,7 @@ def test_consensus_accepts_jitter_within_tolerance():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     verdict = stored_verdict(contract, task_id)
     assert verdict["accepted"] is True
@@ -756,7 +800,7 @@ def test_consensus_ignores_dropped_sources_alone():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     verdict = stored_verdict(contract, task_id)
     assert verdict["accepted"] is True
@@ -781,7 +825,7 @@ def test_consensus_tolerance_edge_at_n_bps_agrees():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is True
 

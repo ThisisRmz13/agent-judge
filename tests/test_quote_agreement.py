@@ -31,7 +31,7 @@ def test_validator_agreement_accepts_legitimate_quote_movement():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is True
 
@@ -49,7 +49,7 @@ def test_validator_agreement_ignores_the_relayer_dropped_list():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is True
 
@@ -63,7 +63,7 @@ def _verdict(providers, dropped=()):
     set_quote(providers, dropped)
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
-    contract.evaluate(task_id, "ETH/USDC")
+    contract.evaluate(task_id)
     return stored_verdict(contract, task_id)
 
 
