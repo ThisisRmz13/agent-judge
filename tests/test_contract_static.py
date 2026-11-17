@@ -84,7 +84,9 @@ def test_snapshot_parses_multi_source_payload_without_clocks():
     assert 'providers' in snapshot
     assert 'dropped_sources' in snapshot
     assert 'price_x1e6' in snapshot
-    assert 'timestamp' not in snapshot
+    # Timestamps are validated for freshness but never returned in the compared
+    # snapshot: two validators cannot agree on provider clocks.
+    assert '"timestamp":' not in snapshot
 
 
 def test_live_relayer_has_real_upstream_adapters():

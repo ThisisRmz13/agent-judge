@@ -29,13 +29,20 @@ class _Response:
         self.body = body.encode("utf-8")
 
 
-def quote_body(providers, dropped=()):
+def _fresh_timestamp() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def quote_body(providers, dropped=(), timestamp=None):
     """Build the relayer's multi-source /quote payload."""
+    stamp = timestamp or _fresh_timestamp()
     entries = [
         {
             "name": name,
             "price_x1e6": price,
-            "timestamp": "2026-11-16T00:00:00.000Z",
+            "timestamp": stamp,
         }
         for name, price in providers
     ]

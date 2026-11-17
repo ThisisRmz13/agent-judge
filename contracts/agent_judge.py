@@ -25,8 +25,25 @@ def _now_seconds():
     return int(datetime.now(timezone.utc).timestamp())
 
 
+def _iso_timestamp_ms(value) -> int:
+    """Milliseconds since epoch for a relayer timestamp, or 0 when unusable."""
+    try:
+        return int(
+            datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp() * 1000
+        )
+    except (TypeError, ValueError):
+        return 0
+
+
 class AgentJudge(gl.Contract):
     """Trust-minimized judge for agent answers against relayed market data."""
+
+    # The relayer's self-reported age cannot be trusted on its own: the quote
+    # timestamp is also measured against this node's clock. The skew allowance
+    # is main's value, kept because GenVM nodes can observe the same quote
+    # minutes apart.
+    MAX_QUOTE_AGE_MS = 60_000
+    CLOCK_SKEW_MS = 300_000
 
     task_data: TreeMap[str, str]
     task_status: TreeMap[str, u8]
@@ -106,6 +123,38 @@ class AgentJudge(gl.Contract):
         self.task_answer[task_id] = answer_value
         self.task_status[task_id] = u8(2)  # ANSWERED
 
+    def _validate_quote_timing(self, timestamp_ms: int, age_ms: int) -> int:
+        """Validate a quote timestamp and age independently of self-reporting.
+
+        The reported age is checked first, then the timestamp is measured
+        against this node's clock so a small reported age cannot hide an old
+        quote. A small negative timestamp age is node clock lag; anything
+        further in the future than CLOCK_SKEW_MS is rejected. Error messages
+        carry the observed clock values so a failing read can be diagnosed.
+        """
+        if age_ms < 0 or age_ms > self.MAX_QUOTE_AGE_MS:
+            raise gl.vm.UserError("relayer returned age_ms outside the accepted window")
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        timestamp_age_ms = now_ms - timestamp_ms
+        if timestamp_ms <= 0 or timestamp_age_ms < -self.CLOCK_SKEW_MS:
+            raise gl.vm.UserError(
+                "relayer returned an invalid quote timestamp (now_ms="
+                + str(now_ms)
+                + ", timestamp_ms="
+                + str(timestamp_ms)
+                + ")"
+            )
+        effective_age_ms = max(age_ms, max(0, timestamp_age_ms))
+        if effective_age_ms > self.MAX_QUOTE_AGE_MS:
+            raise gl.vm.UserError(
+                "relayer quote is stale (now_ms="
+                + str(now_ms)
+                + ", timestamp_ms="
+                + str(timestamp_ms)
+                + ")"
+            )
+        return effective_age_ms
+
     def _fetch_snapshot(self, pair: str, reference_value: str) -> str:
         """One relayer read, normalized so two validators can compare it."""
         url = self.relayer_url + "/quote?pair=" + pair + "&reference=" + reference_value
@@ -114,6 +163,9 @@ class AgentJudge(gl.Contract):
         data = json.loads(body)
         providers = []
         for item in data["providers"]:
+            # The relayer reports no per-source age, so the age is derived here
+            # from the timestamp it echoes.
+            self._validate_quote_timing(_iso_timestamp_ms(item.get("timestamp", "")), 0)
             providers.append([str(item["name"]), int(item["price_x1e6"])])
         providers.sort()
         dropped = []
