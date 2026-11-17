@@ -6,6 +6,7 @@ import json
 
 MIN_SOURCES = 2
 DEFAULT_MIN_DISPUTE_BOND = 10 ** 18  # 1 GEN, in wei
+DEFAULT_CONSENSUS_TOLERANCE_BPS = 50
 
 
 def _median(values):
@@ -44,6 +45,7 @@ class AgentJudge(gl.Contract):
     min_dispute_bond: u256
     dispute_cooldown_seconds: u64
     max_disputes_per_task: u32
+    consensus_tolerance_bps: u32
     forfeited_bonds: u256
 
     def __init__(
@@ -53,6 +55,7 @@ class AgentJudge(gl.Contract):
         min_dispute_bond: u256 = DEFAULT_MIN_DISPUTE_BOND,
         dispute_cooldown_seconds: u64 = 60,
         max_disputes_per_task: u32 = 3,
+        consensus_tolerance_bps: u32 = DEFAULT_CONSENSUS_TOLERANCE_BPS,
     ):
         if relayer_url == "" or ".example" in relayer_url:
             raise gl.vm.UserError("a real relayer_url is required")
@@ -60,12 +63,15 @@ class AgentJudge(gl.Contract):
             raise gl.vm.UserError("max_spread_bps must be between 1 and 10000")
         if max_disputes_per_task < 1:
             raise gl.vm.UserError("max_disputes_per_task must be at least 1")
+        if consensus_tolerance_bps < 1 or consensus_tolerance_bps > 500:
+            raise gl.vm.UserError("consensus_tolerance_bps must be between 1 and 500")
         self.task_nonce = u64(0)
         self.relayer_url = relayer_url.rstrip("/")
         self.max_spread_bps = u32(max_spread_bps)
         self.min_dispute_bond = u256(min_dispute_bond)
         self.dispute_cooldown_seconds = u64(dispute_cooldown_seconds)
         self.max_disputes_per_task = u32(max_disputes_per_task)
+        self.consensus_tolerance_bps = u32(consensus_tolerance_bps)
         self.forfeited_bonds = u256(0)
 
     @gl.public.write
@@ -100,8 +106,8 @@ class AgentJudge(gl.Contract):
         self.task_answer[task_id] = answer_value
         self.task_status[task_id] = u8(2)  # ANSWERED
 
-    @gl.eq_principle.strict_eq
-    def _quote_snapshot(self, pair: str, reference_value: str) -> str:
+    def _fetch_snapshot(self, pair: str, reference_value: str) -> str:
+        """One relayer read, normalized so two validators can compare it."""
         url = self.relayer_url + "/quote?pair=" + pair + "&reference=" + reference_value
         response = gl.nondet.web.request(url, method="GET")
         body = response.body.decode("utf-8")
@@ -121,6 +127,71 @@ class AgentJudge(gl.Contract):
             "providers": providers,
             "dropped": dropped,
         }, sort_keys=True)
+
+    def _quote_outcome(self, snapshot_json: str, tolerance_bps: int, expected_value: float):
+        """Deterministic read of a snapshot: (median, accepted) or None when unusable."""
+        try:
+            quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
+        except gl.vm.UserError:
+            return None
+        return quote["median_price"], self._accepted_price(
+            quote["reference_price"], expected_value, tolerance_bps
+        )
+
+    def _quote_snapshot(
+        self, pair: str, reference_value: str, tolerance_bps: int, expected_value: float
+    ) -> str:
+        """Leader/validator consensus over the relayer read; no LLM involved.
+
+        A validator accepts the leader's snapshot only if it independently
+        fetches the same pair, both sides can compute a reference, the medians
+        differ by at most consensus_tolerance_bps, and both sides land on the
+        same accepted/rejected answer. Provider clocks and the relayer's own
+        dropped-source list are deliberately not compared.
+        """
+
+        def leader_fn() -> str:
+            return self._fetch_snapshot(pair, reference_value)
+
+        def validator_fn(leaders_res) -> bool:
+            if not isinstance(leaders_res, gl.vm.Return):
+                return False
+            leader_snapshot = leaders_res.calldata
+            if not isinstance(leader_snapshot, str):
+                return False
+            try:
+                own_snapshot = self._fetch_snapshot(pair, reference_value)
+                if json.loads(leader_snapshot).get("pair") != pair:
+                    return False
+                if json.loads(own_snapshot).get("pair") != pair:
+                    return False
+                leader_outcome = self._quote_outcome(
+                    leader_snapshot, tolerance_bps, expected_value
+                )
+                own_outcome = self._quote_outcome(
+                    own_snapshot, tolerance_bps, expected_value
+                )
+            except Exception:
+                # A malformed leader result or a failed fetch is a disagreement,
+                # never a crash inside the non-deterministic block.
+                return False
+            if leader_outcome is None or own_outcome is None:
+                # Both sides rejecting the snapshot is agreement; the caller
+                # then raises the same deterministic error after consensus.
+                return leader_outcome is None and own_outcome is None
+            leader_median, leader_accepted = leader_outcome
+            own_median, own_accepted = own_outcome
+            drift_bps = abs(leader_median - own_median) / own_median * 10_000.0
+            if drift_bps > float(self.consensus_tolerance_bps):
+                return False
+            return leader_accepted == own_accepted
+
+        return gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
+
+    def _accepted_price(self, live_price: float, expected_value: float, tolerance_bps: int) -> bool:
+        if live_price <= 0:
+            return False
+        return abs(expected_value - live_price) / live_price * 10_000.0 <= tolerance_bps
 
     def _reference_from_snapshot(self, snapshot_json: str, tolerance_bps: int) -> dict:
         snapshot = json.loads(snapshot_json)
@@ -174,7 +245,7 @@ class AgentJudge(gl.Contract):
         reference = float(task["reference_value"])
         tolerance_bps = int(task["tolerance_bps"])
 
-        snapshot_json = self._quote_snapshot(pair, task["reference_value"])
+        snapshot_json = self._quote_snapshot(pair, task["reference_value"], tolerance_bps, answer)
         quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
         live_price = quote["reference_price"]
         if live_price <= 0:
@@ -182,7 +253,7 @@ class AgentJudge(gl.Contract):
 
         diff_bps = abs(answer - live_price) / live_price * 10_000.0
         reference_check_bps = abs(live_price - reference) / live_price * 10_000.0
-        accepted = diff_bps <= tolerance_bps
+        accepted = self._accepted_price(live_price, answer, tolerance_bps)
         old_verdict = self.task_verdict.get(task_id, "PENDING")
         old_accepted = False
         if old_verdict != "PENDING":
@@ -277,13 +348,14 @@ class AgentJudge(gl.Contract):
         claimed = float(claimed_value)
         if claimed <= 0:
             raise gl.vm.UserError("claimed_value must be positive")
+        tolerance = int(tolerance_bps)
 
-        snapshot_json = self._quote_snapshot(pair, "0")
-        quote = self._reference_from_snapshot(snapshot_json, int(tolerance_bps))
+        snapshot_json = self._quote_snapshot(pair, "0", tolerance, claimed)
+        quote = self._reference_from_snapshot(snapshot_json, tolerance)
         reference_price = quote["reference_price"]
         difference_bps = abs(claimed - reference_price) / reference_price * 10_000.0
         return json.dumps({
-            "accepted": difference_bps <= int(tolerance_bps),
+            "accepted": self._accepted_price(reference_price, claimed, tolerance),
             "claimed_value": claimed,
             "reference_price": reference_price,
             "median_price": quote["median_price"],
@@ -350,6 +422,10 @@ class AgentJudge(gl.Contract):
     @gl.public.view
     def get_min_dispute_bond(self) -> u256:
         return self.min_dispute_bond
+
+    @gl.public.view
+    def get_consensus_tolerance_bps(self) -> u32:
+        return self.consensus_tolerance_bps
 
     @gl.public.view
     def get_reputation(self, agent_label: str) -> u32:

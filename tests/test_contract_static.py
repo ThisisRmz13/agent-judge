@@ -21,8 +21,18 @@ def test_required_public_api_and_real_relayer_config():
 def test_nondeterminism_is_isolated():
     src = read_contract()
     assert 'gl.nondet.web.request' in src
-    assert 'gl.eq_principle.strict_eq' in src
+    assert 'gl.vm.run_nondet_unsafe' in src
+    assert 'gl.eq_principle' not in src
+    assert 'gl.vm.Return' in src
     assert 'storage' not in src.split('def _quote_snapshot', 1)[1].split('def _evaluate', 1)[0]
+
+
+def test_consensus_tolerance_is_a_bounded_state_field():
+    src = read_contract()
+    assert 'DEFAULT_CONSENSUS_TOLERANCE_BPS = 50' in src
+    assert 'consensus_tolerance_bps: u32' in src
+    assert 'consensus_tolerance_bps must be between 1 and 500' in src
+    assert 'get_consensus_tolerance_bps' in src
 
 
 def test_dispute_is_authorized_bonded_and_limited():
@@ -68,8 +78,8 @@ def test_multi_source_acceptance_rules_are_present():
 
 def test_snapshot_parses_multi_source_payload_without_clocks():
     src = read_contract()
-    snapshot = src.split('def _quote_snapshot', 1)[1].split(
-        'def _reference_from_snapshot', 1
+    snapshot = src.split('def _fetch_snapshot', 1)[1].split(
+        'def _quote_outcome', 1
     )[0]
     assert 'providers' in snapshot
     assert 'dropped_sources' in snapshot

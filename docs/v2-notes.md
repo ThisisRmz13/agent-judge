@@ -80,6 +80,22 @@ Fix (Step 0): `load_contract()` now wraps the loaded class so that every
 - Step 3: payable dispute with bond, cooldown and max attempts per task.
 - Step 4: `attest_price` for cross-contract verification.
 - Step 5: ProofCourt escrow integration (evidence for this milestone).
+
+## Quote consensus (Step 2 follow-up)
+
+`strict_eq` required every validator to fetch byte-identical provider prices,
+which live quotes never guarantee. `_quote_snapshot` now uses
+`gl.vm.run_nondet_unsafe(leader_fn, validator_fn)`:
+
+- the leader fetches the normalized snapshot (providers sorted, no clocks);
+- the validator fetches its own snapshot and accepts only if the pair matches,
+  both sides can compute a reference, the medians differ by at most
+  `consensus_tolerance_bps` (state field, default 50, range 1..500), and both
+  sides land on the same accepted/rejected answer;
+- provider timestamps and the relayer's `dropped_sources` list are not compared;
+- a malformed leader result or a failed validator fetch counts as disagreement,
+  never a crash.
+
 - Step 6: frontend shows sources, median, spread and a bond input.
 - Step 7: documentation and `verification.md`.
 - Step 8: deploy v2 to Studio and record on-chain evidence.

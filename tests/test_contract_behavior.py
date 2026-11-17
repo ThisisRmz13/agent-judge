@@ -75,25 +75,24 @@ FLIPPED = [
 
 
 class _Web:
-    response = _Response(quote_body(AGREEING))
+    # A queued list models two independent reads: the leader's, then the
+    # validator's. With one entry, both read the same response.
+    responses = [_Response(quote_body(AGREEING))]
 
     @staticmethod
     def request(url, method="GET"):
-        return _Web.response
+        if len(_Web.responses) > 1:
+            return _Web.responses.pop(0)
+        return _Web.responses[0]
 
 
 class _Nondet:
     web = _Web()
 
 
-class _EqPrinciple:
-    @staticmethod
-    def strict_eq(fn):
-        # Works both as gl.eq_principle.strict_eq(fn) and as a decorator.
-        def wrapper(*args, **kwargs):
-            return fn(*args, **kwargs)
-
-        return wrapper
+class _Return:
+    def __init__(self, calldata):
+        self.calldata = calldata
 
 
 class _Public:
@@ -121,6 +120,19 @@ class _Message:
 class _VM:
     class UserError(Exception):
         pass
+
+    Return = _Return
+    leader_override = None
+
+    @staticmethod
+    def run_nondet_unsafe(leader_fn, validator_fn):
+        value = leader_fn()
+        leaders_result = _Return(
+            _VM.leader_override if _VM.leader_override is not None else value
+        )
+        if not validator_fn(leaders_result):
+            raise _VM.UserError("validator disagreed")
+        return value
 
 
 class _EmitCall:
@@ -164,7 +176,6 @@ class _FakeRuntime:
     message = _Message()
     vm = _VM()
     nondet = _Nondet()
-    eq_principle = _EqPrinciple()
 
     transfers = []
 
@@ -230,7 +241,15 @@ def _install_tree_map_runtime(cls):
 
 
 def set_quote(providers, dropped=()):
-    _Web.response = _Response(quote_body(providers, dropped))
+    _Web.responses = [_Response(quote_body(providers, dropped))]
+
+
+def set_quote_pair(leader, validator, leader_dropped=(), validator_dropped=()):
+    """Two independent reads: what the leader sees, then what the validator sees."""
+    _Web.responses = [
+        _Response(quote_body(leader, leader_dropped)),
+        _Response(quote_body(validator, validator_dropped)),
+    ]
 
 
 def set_now(seconds):
@@ -250,6 +269,7 @@ def reset_messages():
 def new_contract(**overrides):
     AgentJudge = load_contract()
     _FakeRuntime.message.sender_address = _Address("creator")
+    _VM.leader_override = None
     return AgentJudge(RELAYER, **overrides)
 
 
@@ -659,3 +679,99 @@ def test_attest_price_for_emits_a_rejection_for_a_bad_claim():
     )
 
     assert json.loads(_FakeRuntime.messages[0]["attestation"])["accepted"] is False
+
+
+# --- Consensus (run_nondet_unsafe) -------------------------------------------
+#
+# The fake runtime reads the relayer twice per consensus round: once for the
+# leader and once for the validator. set_quote_pair queues those two reads.
+
+LEADER_PRICE = 1906940000
+
+
+def scaled_quote(factor):
+    price = int(LEADER_PRICE * factor)
+    return [("coingecko", price), ("kraken", price), ("coinbase", price)]
+
+
+def test_consensus_accepts_jitter_within_tolerance():
+    set_quote_pair(scaled_quote(1.0), scaled_quote(1.003))  # ~30 bps apart
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    contract.evaluate(task_id, "ETH/USDC")
+
+    verdict = stored_verdict(contract, task_id)
+    assert verdict["accepted"] is True
+    assert verdict["live_price"] == 1906.94
+
+
+def test_consensus_rejects_jitter_beyond_tolerance():
+    set_quote_pair(scaled_quote(1.0), scaled_quote(1.006))  # ~60 bps apart
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id) == "validator disagreed"
+    assert json.loads(contract.get_task(task_id))["verdict"] == "PENDING"
+
+
+def test_consensus_rejects_a_different_discrete_outcome():
+    # 40 bps drift keeps the median check happy; the answer sits inside the
+    # leader's 100 bps tolerance but outside the validator's.
+    set_quote_pair(scaled_quote(1.0), scaled_quote(0.996))
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1922.155856", tolerance=100)
+
+    assert expected_error(contract, task_id) == "validator disagreed"
+
+
+def test_consensus_ignores_dropped_sources_alone():
+    set_quote_pair(AGREEING, AGREEING, leader_dropped=[("coingecko", "stale")])
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    contract.evaluate(task_id, "ETH/USDC")
+
+    verdict = stored_verdict(contract, task_id)
+    assert verdict["accepted"] is True
+    assert {"name": "coingecko", "reason": "provider_dropped"} in verdict["dropped_sources"]
+
+
+def test_consensus_rejects_a_malformed_leader_result():
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+    _VM.leader_override = "{not json"
+
+    assert expected_error(contract, task_id) == "validator disagreed"
+
+
+def test_consensus_tolerance_edge_at_n_bps_agrees():
+    # drift is measured against the validator median, so a 50 bps widening
+    # reads as 49.75 bps: inside the default 50 bps tolerance.
+    set_quote_pair(scaled_quote(1.0), scaled_quote(1.005))
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    contract.evaluate(task_id, "ETH/USDC")
+
+    assert stored_verdict(contract, task_id)["accepted"] is True
+
+
+def test_consensus_tolerance_edge_at_n_plus_one_bps_disagrees():
+    set_quote_pair(scaled_quote(1.0), scaled_quote(1.0051))
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id) == "validator disagreed"
+
+
+def test_consensus_tolerance_is_contract_state_and_bounded():
+    assert new_contract().get_consensus_tolerance_bps() == 50
+
+    for bad in (0, 501):
+        try:
+            new_contract(consensus_tolerance_bps=bad)
+            assert False, "out-of-range consensus tolerance must fail"
+        except _FakeRuntime.vm.UserError as exc:
+            assert str(exc) == "consensus_tolerance_bps must be between 1 and 500"

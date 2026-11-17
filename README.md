@@ -22,7 +22,7 @@ Agent outputs can be wrong or stale. The judge obtains an external market refere
 
 **2. Intelligent Contract**
 
-The core evaluation path is implemented as a Python GenLayer Intelligent Contract using `gl.eq_principle.strict_eq` around the external quote fetch.
+The core evaluation path is implemented as a Python GenLayer Intelligent Contract using a custom `gl.vm.run_nondet_unsafe` leader/validator pair around the external quote fetch. No LLM sits in the numeric comparison.
 
 **3. Live or authoritative data path**
 
@@ -30,7 +30,7 @@ The relayer provides the external quote boundary. Mock mode remains available fo
 
 **4. Consensus-aware design**
 
-Only normalized, structured quote data participates in strict equality. The tolerance comparison is deterministic and happens after consensus.
+Each validator independently re-fetches the quote and compares only normalized structure: the same pair, both medians within `consensus_tolerance_bps` (50 by default), and the same accepted/rejected outcome. Provider clocks and the relayer's dropped-source list are excluded from the comparison. The tolerance comparison is deterministic and happens after consensus.
 
 **5. Working app path**
 
