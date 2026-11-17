@@ -36,17 +36,32 @@ def _fresh_timestamp() -> str:
 
 
 def quote_body(providers, dropped=(), timestamp=None):
-    """Build the relayer's multi-source /quote payload."""
+    """Build the relayer's multi-source /quote payload.
+
+    A provider is either (name, price) or a dict, so a test can tamper with one
+    source's timestamp, reported age_ms or the relayer's fresh flag.
+    """
     stamp = timestamp or _fresh_timestamp()
-    entries = [
-        {
-            "name": name,
-            "price_x1e6": price,
-            "timestamp": stamp,
-        }
-        for name, price in providers
-    ]
-    prices = sorted(price for _, price in providers)
+    entries = []
+    for item in providers:
+        if isinstance(item, dict):
+            entry = {
+                "name": item["name"],
+                "price_x1e6": item["price"],
+                "timestamp": item.get("timestamp", stamp),
+            }
+            if "age_ms" in item:
+                entry["age_ms"] = item["age_ms"]
+            if "fresh" in item:
+                entry["fresh"] = item["fresh"]
+            entries.append(entry)
+        else:
+            entries.append({
+                "name": item[0],
+                "price_x1e6": item[1],
+                "timestamp": stamp,
+            })
+    prices = sorted(entry["price_x1e6"] for entry in entries)
     median = 0
     if prices:
         middle = len(prices) // 2
@@ -454,7 +469,9 @@ def test_stale_source_drop_leaves_insufficient_sources():
     contract = new_contract()
     task_id = create_and_answer(contract, "1906.94")
 
-    assert expected_error(contract, task_id) == "insufficient sources"
+    message = expected_error(contract, task_id)
+    assert message.startswith("insufficient sources")
+    assert "coingecko=stale" in message
 
 
 def test_outlier_removal_leaving_one_source_is_rejected():
@@ -743,7 +760,9 @@ def test_consensus_ignores_dropped_sources_alone():
 
     verdict = stored_verdict(contract, task_id)
     assert verdict["accepted"] is True
-    assert {"name": "coingecko", "reason": "provider_dropped"} in verdict["dropped_sources"]
+    # The relayer's own reason is kept instead of being flattened, so a report
+    # says why a source disappeared.
+    assert {"name": "coingecko", "reason": "stale"} in verdict["dropped_sources"]
 
 
 def test_consensus_rejects_a_malformed_leader_result():

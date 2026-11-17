@@ -123,37 +123,47 @@ class AgentJudge(gl.Contract):
         self.task_answer[task_id] = answer_value
         self.task_status[task_id] = u8(2)  # ANSWERED
 
-    def _validate_quote_timing(self, timestamp_ms: int, age_ms: int) -> int:
-        """Validate a quote timestamp and age independently of self-reporting.
+    def _quote_timestamp_verdict(
+        self, timestamp_ms: int, reported_age_ms: int, now_ms: int
+    ):
+        """Judge one provider timestamp on this node's clock.
 
-        The reported age is checked first, then the timestamp is measured
-        against this node's clock so a small reported age cannot hide an old
-        quote. A small negative timestamp age is node clock lag; anything
-        further in the future than CLOCK_SKEW_MS is rejected. Error messages
-        carry the observed clock values so a failing read can be diagnosed.
+        Returns ("", "") for a usable quote, otherwise a stable reason code and a
+        diagnostic message carrying the observed clock values. The code is what
+        goes into the compared snapshot; the message is only used for reporting,
+        so two validators never have to agree on their own clock readings.
         """
-        if age_ms < 0 or age_ms > self.MAX_QUOTE_AGE_MS:
-            raise gl.vm.UserError("relayer returned age_ms outside the accepted window")
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        if timestamp_ms <= 0:
+            return (
+                "invalid_timestamp",
+                "invalid timestamp now_ms="
+                + str(now_ms)
+                + " timestamp_ms="
+                + str(timestamp_ms),
+            )
         timestamp_age_ms = now_ms - timestamp_ms
-        if timestamp_ms <= 0 or timestamp_age_ms < -self.CLOCK_SKEW_MS:
-            raise gl.vm.UserError(
-                "relayer returned an invalid quote timestamp (now_ms="
+        if timestamp_age_ms < -self.CLOCK_SKEW_MS:
+            return (
+                "timestamp_in_future",
+                "timestamp_in_future now_ms="
                 + str(now_ms)
-                + ", timestamp_ms="
-                + str(timestamp_ms)
-                + ")"
+                + " timestamp_ms="
+                + str(timestamp_ms),
             )
-        effective_age_ms = max(age_ms, max(0, timestamp_age_ms))
+        # The relayer's own age is never trusted on its own: the age measured
+        # from the timestamp can only make a quote look older, not fresher.
+        effective_age_ms = max(reported_age_ms, max(0, timestamp_age_ms))
         if effective_age_ms > self.MAX_QUOTE_AGE_MS:
-            raise gl.vm.UserError(
-                "relayer quote is stale (now_ms="
+            return (
+                "stale",
+                "stale now_ms="
                 + str(now_ms)
-                + ", timestamp_ms="
+                + " timestamp_ms="
                 + str(timestamp_ms)
-                + ")"
+                + " age_ms="
+                + str(effective_age_ms),
             )
-        return effective_age_ms
+        return "", ""
 
     def _fetch_snapshot(self, pair: str, reference_value: str) -> str:
         """One relayer read, normalized so two validators can compare it."""
@@ -161,17 +171,32 @@ class AgentJudge(gl.Contract):
         response = gl.nondet.web.request(url, method="GET")
         body = response.body.decode("utf-8")
         data = json.loads(body)
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         providers = []
-        for item in data["providers"]:
-            # The relayer reports no per-source age, so the age is derived here
-            # from the timestamp it echoes.
-            self._validate_quote_timing(_iso_timestamp_ms(item.get("timestamp", "")), 0)
-            providers.append([str(item["name"]), int(item["price_x1e6"])])
-        providers.sort()
         dropped = []
+        for item in data["providers"]:
+            name = str(item["name"])
+            if item.get("fresh") is False:
+                # The relayer's own flag can condemn a quote but never rescue
+                # one: a fresh timestamp is still checked below.
+                dropped.append({"name": name, "reason": "relayer_marked_stale"})
+                continue
+            reason, detail = self._quote_timestamp_verdict(
+                _iso_timestamp_ms(item.get("timestamp", "")),
+                int(item.get("age_ms", 0) or 0),
+                now_ms,
+            )
+            if reason != "":
+                dropped.append({"name": name, "reason": detail})
+                continue
+            providers.append([name, int(item["price_x1e6"])])
+        providers.sort()
         for item in data.get("dropped_sources", []):
-            dropped.append(str(item["name"]))
-        dropped.sort()
+            dropped.append({
+                "name": str(item["name"]),
+                "reason": str(item.get("reason", "provider_dropped")),
+            })
+        dropped = sorted(dropped, key=lambda entry: entry["name"])
         # Provider clocks are excluded on purpose: they differ between validators
         # and would make the equivalence comparison fail for honest nodes.
         return json.dumps({
@@ -253,7 +278,14 @@ class AgentJudge(gl.Contract):
         snapshot = json.loads(snapshot_json)
         providers = snapshot["providers"]
         if len(providers) < MIN_SOURCES:
-            raise gl.vm.UserError("insufficient sources")
+            reasons = []
+            for entry in snapshot.get("dropped", []):
+                reasons.append(str(entry["name"]) + "=" + str(entry["reason"]))
+            if len(reasons) == 0:
+                raise gl.vm.UserError("insufficient sources")
+            raise gl.vm.UserError(
+                "insufficient sources (dropped: " + ", ".join(reasons) + ")"
+            )
         prices = []
         for item in providers:
             prices.append(float(item[1]) / 1_000_000.0)
@@ -284,8 +316,11 @@ class AgentJudge(gl.Contract):
         dropped_sources = []
         for name in sorted(outliers):
             dropped_sources.append({"name": name, "reason": "outlier"})
-        for name in snapshot.get("dropped", []):
-            dropped_sources.append({"name": name, "reason": "provider_dropped"})
+        for entry in snapshot.get("dropped", []):
+            dropped_sources.append({
+                "name": str(entry["name"]),
+                "reason": str(entry["reason"]),
+            })
         return {
             "reference_price": reference_price,
             "median_price": median_price,
