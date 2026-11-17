@@ -1,32 +1,41 @@
 // Multi-provider spot quote collection for the AgentJudge relayer.
 //
-// Upstream shapes verified by probing the live endpoints on 2026-11-16:
-//   CoinGecko { "ethereum": { "usd": 1845.98, "last_updated_at": 1794840800 } }
-//   Kraken    { "error": [], "result": { "ETHUSDC": { "c": ["1852.67000", "0.016"] } } }
-//   Coinbase  { "data": { "amount": "1847.155", "base": "ETH", "currency": "USD" } }
-//   CoinCap   { "data": { "id": "ethereum", "priceUsd": "1847.61", "timestamp": 1794840800000 } }
+// Every provider below quotes ETH/USDC natively, because two sources must agree
+// before the contract accepts a quote:
+//   okx               GET /api/v5/market/ticker?instId=ETH-USDC
+//                     -> { code: "0", data: [{ instId, last, ts, ... }] }
+//                        last = last traded price, ts = ms (OKX docs: Ticker)
+//   bybit             GET /v5/market/tickers?category=spot&symbol=ETHUSDC
+//                     -> { retCode: 0, result: { list: [{ symbol, lastPrice }] }, time: ms }
+//                        the spot list entries do not document a per-item time,
+//                        so the response-level `time` (ms) is the exchange clock
+//   bitstamp          GET /api/v2/ticker/ethusdc/
+//                     -> { last, timestamp: unix seconds, market_type: "SPOT" }
+//                        the payload carries no symbol, so the pair is fixed by
+//                        the request path and cannot be cross-checked
+//   coinbase-exchange GET /products/ETH-USDC/ticker (needs a User-Agent)
+//                     -> { price, time: ISO-8601, ... }
 //
-// Provider order is CoinGecko, Kraken, Coinbase and then CoinCap as the fourth
-// fallback. Binance is deliberately absent: it rejects requests from US-region
-// cloud IPs, and Cloudflare Workers egress from many regions.
+// The four shapes were checked against the official docs and against live
+// responses on 2026-11-17. Coinbase Exchange answered "Not allowed for delisted
+// products" for ETH-USDC from a normal client, so that provider is expected to
+// be dropped; the drop reason is reported instead of hidden.
 //
-// Kraken is queried with the direct market symbol (ETHUSDC for ETH/USDC).
-// Coinbase only lists USD markets, so a USDC (or any non-USD) quote drops that
-// provider with reason "unsupported_quote": a known limitation of using
-// Coinbase as the third source for the demo pair.
+// Removed on purpose:
+//   CoinGecko - returns 403 to Cloudflare Worker egress.
+//   CoinCap   - api.coincap.io no longer resolves (DNS).
+//   Coinbase v2 spot prices - USD markets only, so it cannot answer ETH/USDC.
+//     That limitation stands; use the Coinbase Exchange endpoint instead.
 //
-// CoinCap's api.coincap.io host did not resolve while this was built, so that
-// provider is expected to be dropped until COINCAP_API_URL points at a
-// reachable host. A dropped provider never fails the request: the median and
-// spread are computed from whatever agreeing sources remain.
+// A dropped provider never fails the request: the median and spread are computed
+// from the remaining sources and every drop keeps its reason.
 //
 // This module is shared by the Cloudflare Worker, the local Node server and the
-// tests, so it never reads process.env at import time. Every setting arrives
-// through options.env, which the caller chooses (process.env in Node, the
-// Worker's env binding in Cloudflare). The Cache API is not available on
-// *.workers.dev, so response caching lives in worker.js as an in-isolate Map.
+// tests, so it never reads process.env at import time. Settings arrive through
+// options.env. The Cache API does not work on *.workers.dev, so caching is a
+// best-effort in-isolate Map in worker.js, not a guarantee.
 
-export const PROVIDER_ORDER = ['coingecko', 'kraken', 'coinbase', 'coincap'];
+export const PROVIDER_ORDER = ['okx', 'bybit', 'bitstamp', 'coinbase-exchange'];
 
 export const DEFAULTS = {
   maxAgeMs: 60000,
@@ -37,16 +46,25 @@ export const DEFAULTS = {
 
 const QUOTE_ASSETS = ['USDC', 'USDT', 'USD', 'EUR', 'BTC', 'ETH'];
 
-const COINGECKO_IDS = {
-  ETH: 'ethereum',
-  BTC: 'bitcoin',
-  SOL: 'solana',
-  MATIC: 'matic-network',
-  AVAX: 'avalanche-2',
-  LINK: 'chainlink',
-  DOGE: 'dogecoin',
-  ADA: 'cardano',
-};
+function providerError(reason) {
+  const error = new Error(reason);
+  error.providerReason = reason;
+  return error;
+}
+
+function positivePrice(value) {
+  const price = Number(value);
+  if (!Number.isFinite(price) || price <= 0) throw providerError('invalid_price');
+  return price;
+}
+
+function positiveTimestamp(value) {
+  const timestampMs = Number(value);
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+    throw providerError('malformed_response');
+  }
+  return timestampMs;
+}
 
 function readPositive(source, key, fallback) {
   const raw = source ? source[key] : undefined;
@@ -82,82 +100,98 @@ export function splitPair(pair) {
   return { symbol: symbol, base: base, quote: quote, display: base + '/' + quote };
 }
 
-function coingeckoId(base) {
-  return COINGECKO_IDS[base] || base.toLowerCase();
-}
-
 export function providerDefinitions(env = {}) {
-  const coingeckoUrl =
-    env.COINGECKO_API_URL || 'https://api.coingecko.com/api/v3/simple/price';
-  const krakenUrl = env.KRAKEN_API_URL || 'https://api.kraken.com/0/public/Ticker';
-  const coinbaseUrl = env.COINBASE_API_URL || 'https://api.coinbase.com/v2/prices';
-  const coincapUrl = env.COINCAP_API_URL || 'https://api.coincap.io/v2/assets';
+  const okxUrl = env.OKX_API_URL || 'https://www.okx.com/api/v5/market/ticker';
+  const bybitUrl = env.BYBIT_API_URL || 'https://api.bybit.com/v5/market/tickers';
+  const bitstampUrl = env.BITSTAMP_API_URL || 'https://www.bitstamp.net/api/v2/ticker';
+  const coinbaseExchangeUrl =
+    env.COINBASE_EXCHANGE_API_URL || 'https://api.exchange.coinbase.com';
 
   return [
     {
-      name: 'coingecko',
+      name: 'okx',
       url: (parts) =>
-        coingeckoUrl +
-        '?ids=' +
-        encodeURIComponent(coingeckoId(parts.base)) +
-        '&vs_currencies=usd&include_last_updated_at=true',
-      parse: (body, parts, receivedAt) => {
-        const entry = body && body[coingeckoId(parts.base)];
-        if (!entry) return { price: NaN, timestampMs: receivedAt };
-        const updatedAt = Number(entry.last_updated_at) * 1000;
-        return {
-          price: Number(entry.usd),
-          timestampMs: Number.isFinite(updatedAt) ? updatedAt : receivedAt,
-        };
-      },
-    },
-    {
-      name: 'kraken',
-      // Kraken's public ticker takes the direct market symbol, so ETH/USDC is
-      // queried as ETHUSDC rather than the legacy XETHZUSD alias.
-      url: (parts) =>
-        krakenUrl + '?pair=' + encodeURIComponent(parts.base + parts.quote),
-      parse: (body, _parts, receivedAt) => {
-        const result = body && body.result;
-        const failed = Array.isArray(body && body.error) && body.error.length > 0;
-        if (!result || failed) return { price: NaN, timestampMs: receivedAt };
-        const ticker = Object.values(result)[0];
-        if (!ticker || !Array.isArray(ticker.c)) {
-          return { price: NaN, timestampMs: receivedAt };
+        okxUrl + '?instId=' + encodeURIComponent(parts.base + '-' + parts.quote),
+      parse: (body, parts) => {
+        if (!body || body.code !== '0' || !Array.isArray(body.data) || body.data.length === 0) {
+          throw providerError('malformed_response');
         }
-        return { price: Number(ticker.c[0]), timestampMs: receivedAt };
-      },
-    },
-    {
-      name: 'coinbase',
-      // Coinbase's spot endpoint only lists USD markets.
-      supports: (parts) => parts.quote === 'USD',
-      unsupportedReason: 'unsupported_quote',
-      url: (parts) =>
-        coinbaseUrl + '/' + encodeURIComponent(parts.base + '-' + parts.quote) + '/spot',
-      parse: (body, _parts, receivedAt) => {
-        const data = (body && body.data) || {};
-        // Coinbase's spot price carries no timestamp; the fetch time stands in.
-        return { price: Number(data.amount), timestampMs: receivedAt };
-      },
-    },
-    {
-      name: 'coincap',
-      url: (parts) => coincapUrl + '/' + encodeURIComponent(coingeckoId(parts.base)),
-      parse: (body, _parts, receivedAt) => {
-        const asset = (body && body.data) || {};
-        const stamp = Number(asset.timestamp);
+        const entry = body.data[0];
+        if (String(entry.instId || '').toUpperCase() !== (parts.base + '-' + parts.quote)) {
+          throw providerError('wrong_pair');
+        }
         return {
-          price: Number(asset.priceUsd),
-          timestampMs: Number.isFinite(stamp) ? stamp : receivedAt,
+          price: positivePrice(entry.last),
+          timestampMs: positiveTimestamp(entry.ts),
         };
+      },
+    },
+    {
+      name: 'bybit',
+      url: (parts) =>
+        bybitUrl +
+        '?category=spot&symbol=' +
+        encodeURIComponent(parts.base + parts.quote),
+      parse: (body, parts) => {
+        const list = body && body.result && body.result.list;
+        if (!body || body.retCode !== 0 || !Array.isArray(list) || list.length === 0) {
+          throw providerError('malformed_response');
+        }
+        const entry = list[0];
+        if (String(entry.symbol || '').toUpperCase() !== (parts.base + parts.quote)) {
+          throw providerError('wrong_pair');
+        }
+        return {
+          price: positivePrice(entry.lastPrice),
+          // Per-item time is undocumented for spot, so the response clock is used.
+          timestampMs: positiveTimestamp(
+            entry.time === undefined ? body.time : entry.time,
+          ),
+        };
+      },
+    },
+    {
+      name: 'bitstamp',
+      url: (parts) =>
+        bitstampUrl +
+        '/' +
+        encodeURIComponent((parts.base + parts.quote).toLowerCase()) +
+        '/',
+      parse: (body) => {
+        if (!body || (body.market_type && body.market_type !== 'SPOT')) {
+          throw providerError('malformed_response');
+        }
+        const seconds = Number(body.timestamp);
+        if (!Number.isFinite(seconds) || seconds <= 0) {
+          throw providerError('malformed_response');
+        }
+        return { price: positivePrice(body.last), timestampMs: seconds * 1000 };
+      },
+    },
+    {
+      name: 'coinbase-exchange',
+      headers: { 'user-agent': 'agent-judge-relayer/2.0' },
+      url: (parts) =>
+        coinbaseExchangeUrl +
+        '/products/' +
+        encodeURIComponent(parts.base + '-' + parts.quote) +
+        '/ticker',
+      parse: (body) => {
+        if (!body || body.price === undefined || body.time === undefined) {
+          throw providerError('malformed_response');
+        }
+        const timestampMs = Date.parse(String(body.time));
+        if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+          throw providerError('malformed_response');
+        }
+        return { price: positivePrice(body.price), timestampMs: timestampMs };
       },
     },
   ];
 }
 
-// Kept for callers and tests written before the Worker. env is explicit now so
-// nothing is read from process.env by default.
+// Kept for callers written before the Worker. env is explicit now so nothing is
+// read from process.env by default.
 export const defaultProviders = providerDefinitions;
 
 export async function collectProviderQuotes(options = {}) {
@@ -187,7 +221,7 @@ export async function collectProviderQuotes(options = {}) {
       try {
         response = await fetchImpl(provider.url(parts), {
           method: 'GET',
-          headers: { accept: 'application/json' },
+          headers: { accept: 'application/json', ...(provider.headers || {}) },
           signal:
             typeof AbortSignal !== 'undefined' && AbortSignal.timeout
               ? AbortSignal.timeout(timeoutMs)
@@ -207,7 +241,9 @@ export async function collectProviderQuotes(options = {}) {
       try {
         parsed = provider.parse(await response.json(), parts, receivedAt);
       } catch (error) {
-        return { name: provider.name, dropped: true, reason: 'invalid_response' };
+        const reason =
+          error && error.providerReason ? error.providerReason : 'invalid_response';
+        return { name: provider.name, dropped: true, reason: reason };
       }
 
       const price = Number(parsed.price);
@@ -216,7 +252,7 @@ export async function collectProviderQuotes(options = {}) {
       }
 
       const stamp = Number(parsed.timestampMs);
-      const timestampMs = Number.isFinite(stamp) ? stamp : receivedAt;
+      const timestampMs = Number.isFinite(stamp) && stamp > 0 ? stamp : receivedAt;
       const ageMs = receivedAt - timestampMs;
       if (ageMs > maxAgeMs) {
         return { name: provider.name, dropped: true, reason: 'stale' };

@@ -9,6 +9,11 @@ as `agent-judge-v2` so the live v1 Worker named `agent-judge` is never
 overwritten):
 
 - `GET /health` reports the mode, the minimum source count and the provider order.
+  The active sources are OKX, Bybit, Bitstamp and Coinbase Exchange, all of which
+  quote ETH/USDC natively; every drop keeps its reason in `dropped_sources`.
+- Caching is best effort only: the in-isolate Map is not visible on
+  `*.workers.dev`, so two calls can both hit the exchanges. Provider `timestamp`
+  and `age_ms` are always the exchange's own values, never refreshed by the Worker.
 - `GET /quote?pair=ETH/USDC&reference=1900` returns the per-source prices, the
   median, the spread and every dropped source with its reason.
 

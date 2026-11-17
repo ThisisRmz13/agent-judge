@@ -22,8 +22,14 @@ compared against a recorded starting point.
 - Shared module: `relayer/providers.js` is used by the Worker, the local Node
   server and the tests; it reads settings only from an `env` object, never from
   `process.env`, and it never needs the Cache API.
-- Sources: CoinGecko, Kraken (`ETHUSDC`), Coinbase (USD markets only, so a
-  USDC quote drops it as `unsupported_quote`) and CoinCap as the fourth fallback.
+- Sources, all quoting ETH/USDC natively: OKX (`instId=ETH-USDC`), Bybit
+  (`symbol=ETHUSDC`), Bitstamp (`/api/v2/ticker/ethusdc/`) and Coinbase Exchange
+  (`/products/ETH-USDC/ticker`, needs a User-Agent). CoinGecko was removed
+  (403 to Cloudflare egress), CoinCap has no DNS, and the Coinbase v2 spot API
+  answers USD markets only, so it was removed as a limitation.
+- Caching is best effort: an in-isolate Map is not visible on `*.workers.dev`,
+  so repeated calls can each hit the exchanges; timestamps and `age_ms` are
+  always the ones the exchange reported, never refreshed by the Worker.
 - `QUOTE_MODE=mock` returns a fixed `MOCK_PRICE_X1E6`; the deployed Worker runs
   `QUOTE_MODE=live`.
 - Response shape: `{ pair, reference, mode, providers, median_price_x1e6,
