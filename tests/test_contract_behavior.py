@@ -644,6 +644,60 @@ def test_evaluate_and_dispute_have_no_pair_param():
         contract.dispute(task_id, "BTC/USDC")
 
 
+def test_public_method_signatures_are_exact():
+    import inspect
+    contract = new_contract()
+    cls = type(contract)
+
+    # Class method signatures
+    assert list(inspect.signature(cls.evaluate).parameters.keys()) == ["self", "task_id"]
+    assert list(inspect.signature(cls.dispute).parameters.keys()) == ["self", "task_id"]
+    assert list(inspect.signature(cls.create_task).parameters.keys()) == [
+        "self", "prompt", "reference_value", "tolerance_bps", "pair"
+    ]
+    assert "pair" in inspect.signature(cls.attest_price).parameters
+    assert list(inspect.signature(cls.attest_price).parameters.keys()) == [
+        "self", "pair", "claimed_value", "tolerance_bps"
+    ]
+
+    # Instance method signatures
+    assert list(inspect.signature(contract.evaluate).parameters.keys()) == ["task_id"]
+    assert list(inspect.signature(contract.dispute).parameters.keys()) == ["task_id"]
+    assert list(inspect.signature(contract.create_task).parameters.keys()) == [
+        "prompt", "reference_value", "tolerance_bps", "pair"
+    ]
+    assert "pair" in inspect.signature(contract.attest_price).parameters
+    assert list(inspect.signature(contract.attest_price).parameters.keys()) == [
+        "pair", "claimed_value", "tolerance_bps"
+    ]
+
+
+def test_get_task_returns_parsed_verdict_with_bond_fields():
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id)
+
+    raw = contract.get_task(task_id)
+    task = json.loads(raw)
+    assert isinstance(task["verdict"], dict)
+    assert not isinstance(task["verdict"], str)
+    assert "bond" in task
+    assert isinstance(task["bond"], int)
+    assert "last_dispute_time" in task
+    assert isinstance(task["last_dispute_time"], int)
+
+
+def test_relayer_pair_mismatch_is_rejected():
+    set_quote(AGREEING)
+    contract = new_contract()
+    task_id = contract.create_task("SOL price", "150.0", 100, "SOL/USDC")
+    contract.submit_answer(task_id, "150.0", "agent-sol")
+
+    with pytest.raises(_FakeRuntime.vm.UserError, match="relayer returned a different trading pair"):
+        contract.evaluate(task_id)
+
+
 def test_create_task_rejects_empty_or_invalid_pair():
     contract = new_contract()
     try:
