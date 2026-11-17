@@ -83,10 +83,17 @@ Then exercise:
 create_task(prompt, reference_value, tolerance_bps)
 submit_answer(task_id, answer_value, agent_label)
 evaluate(task_id, pair)
-dispute(task_id, pair)
+dispute(task_id, pair)   # payable: send at least min_dispute_bond
 get_task(task_id)
 get_reputation(agent_label)
 ```
+
+`dispute` is restricted: only the task creator can call it, the call must carry a
+bond of at least `min_dispute_bond` (1 GEN by default), consecutive disputes on
+the same task must wait out `dispute_cooldown_seconds` (60 by default), and a
+task accepts at most `max_disputes_per_task` disputes (3 by default). A dispute
+that flips the verdict refunds the bond; a dispute that does not is forfeited to
+the contract.
 
 Do not claim a successful live verdict until the Studio integration flow has actually been executed against the deployed relayer.
 
