@@ -20,6 +20,27 @@ def _median(values):
     return (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
+# Every UserError _reference_from_snapshot can raise, reduced to a stable kind.
+# Validators compare only the kind on the unusable path: the "(dropped: ...)"
+# tail carries provider names and this node's clock readings, which two honest
+# nodes never share. No kind here is a prefix of another.
+UNUSABLE_ERROR_KINDS = (
+    "insufficient agreeing sources",
+    "insufficient sources",
+    "spread too wide",
+    "relayer returned an invalid price",
+)
+
+
+def _unusable_error_kind(message: str) -> str:
+    for kind in UNUSABLE_ERROR_KINDS:
+        if message == kind or message.startswith(kind + " ("):
+            return kind
+    # Unlisted error: compare the full text, so a new kind can cause
+    # disagreement but never a false agreement.
+    return message
+
+
 def _now_seconds():
     """Deterministic transaction time: every validator sees the same value."""
     return int(datetime.now(timezone.utc).timestamp())
@@ -146,6 +167,8 @@ class AgentJudge(gl.Contract):
         diagnostic message carrying the observed clock values. The code is what
         goes into the compared snapshot; the message is only used for reporting,
         so two validators never have to agree on their own clock readings.
+        The compared value on the unusable path is the error kind only, never
+        the message text built from these codes.
         """
         if timestamp_ms <= 0:
             return (
@@ -192,8 +215,16 @@ class AgentJudge(gl.Contract):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         providers = []
         dropped = []
+        seen_names = []
         for item in data["providers"]:
             name = str(item["name"])
+            # One provider must not count as two independent sources. Keep the
+            # first entry and report later spellings of the same name.
+            identity = name.strip().lower()
+            if identity in seen_names:
+                dropped.append({"name": name, "reason": "duplicate_source"})
+                continue
+            seen_names.append(identity)
             if item.get("fresh") is False:
                 # The relayer's own flag can condemn a quote but never rescue
                 # one: a fresh timestamp is still checked below.
@@ -215,8 +246,9 @@ class AgentJudge(gl.Contract):
                 "reason": str(item.get("reason", "provider_dropped")),
             })
         dropped = sorted(dropped, key=lambda entry: entry["name"])
-        # Provider clocks are excluded on purpose: they differ between validators
-        # and would make the equivalence comparison fail for honest nodes.
+        # Provider clocks stay out of the compared value on purpose: they differ
+        # between validators and would make honest nodes disagree. They remain in
+        # the dropped reasons so the final error can report them.
         return json.dumps({
             "pair": returned_pair,
             "providers": providers,
@@ -224,11 +256,15 @@ class AgentJudge(gl.Contract):
         }, sort_keys=True)
 
     def _quote_outcome(self, snapshot_json: str, tolerance_bps: int, expected_value: float):
-        """(median, accepted, None) for a usable snapshot, else (None, None, reason)."""
+        """(median, accepted, None) for a usable snapshot, else (None, None, kind).
+
+        Only the error kind is compared: provider names and this node's clock
+        readings live in the message, and two honest nodes never share them.
+        """
         try:
             quote = self._reference_from_snapshot(snapshot_json, tolerance_bps)
         except gl.vm.UserError as exc:
-            return None, None, exc.message
+            return None, None, _unusable_error_kind(str(exc.message))
         return (
             quote["median_price"],
             self._accepted_price(quote["reference_price"], expected_value, tolerance_bps),
@@ -244,7 +280,7 @@ class AgentJudge(gl.Contract):
         fetches the same pair, both sides can compute a reference, the medians
         differ by at most consensus_tolerance_bps, and both sides land on the
         same accepted/rejected answer. Provider clocks and the relayer's own
-        dropped-source list are deliberately not compared.
+        dropped-source list are deliberately not compared, on either path.
         """
 
         def leader_fn() -> str:

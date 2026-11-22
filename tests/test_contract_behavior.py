@@ -3,6 +3,8 @@ import json
 import pytest
 import sys
 import types
+from contextlib import contextmanager
+from datetime import datetime as _datetime, timezone as _timezone
 from pathlib import Path
 from typing import get_origin
 
@@ -13,6 +15,7 @@ RELAYER = "https://agentjudge.netlify.app"
 
 BOND = 10 ** 18
 NOW = 1800000000
+FIXED_MS = NOW * 1000
 
 _LOADED = {}
 
@@ -280,6 +283,37 @@ def set_quote_pair(leader, validator, leader_dropped=(), validator_dropped=()):
 def set_now(seconds):
     """Pin the contract's deterministic transaction clock."""
     _LOADED["module"]._now_seconds = lambda: seconds
+
+
+class _Clock:
+    """Stand-in for the module-level datetime: the n-th now() returns offsets[n]."""
+
+    fromisoformat = staticmethod(_datetime.fromisoformat)
+
+    def __init__(self, *offsets_ms):
+        self.offsets = list(offsets_ms)
+        self.reads = 0
+
+    def now(self, tz=None):
+        index = min(self.reads, len(self.offsets) - 1)
+        self.reads += 1
+        return _datetime.fromtimestamp(self.offsets[index] / 1000.0, _timezone.utc)
+
+
+@contextmanager
+def clock_reads(*offsets_ms):
+    """Give the leader and the validator different clocks. Call after new_contract()."""
+    module = _LOADED["module"]
+    original = module.datetime
+    module.datetime = _Clock(*offsets_ms)
+    try:
+        yield
+    finally:
+        module.datetime = original
+
+
+def iso_at(ms):
+    return _datetime.fromtimestamp(ms / 1000.0, _timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def set_bond(value):
@@ -912,3 +946,114 @@ def test_consensus_rejects_different_rejection_reasons():
     task_id = create_and_answer(contract, "1900")
 
     assert expected_error(contract, task_id) == "validator disagreed"
+
+
+def test_consensus_agrees_when_both_reads_only_differ_in_clock_text():
+    # Same real situation on both sides: both providers are 120 s stale. Only
+    # the node clock differs, so the detail text in the dropped reasons differs.
+    stale = [
+        {"name": "kraken", "price": 1900000000, "timestamp": iso_at(FIXED_MS - 120_000)},
+        {"name": "coinbase", "price": 1900000000, "timestamp": iso_at(FIXED_MS - 120_000)},
+    ]
+    set_quote_pair(stale, stale)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1900")
+
+    with clock_reads(FIXED_MS, FIXED_MS + 7_000):
+        message = expected_error(contract, task_id)
+
+    assert message.startswith("insufficient sources")
+    # The clock values must stay in the reported error for Step 8 measurement.
+    assert "now_ms=" in message
+    assert "timestamp_ms=" in message
+    assert "age_ms=" in message
+
+
+def test_consensus_agrees_when_provider_failures_differ_but_error_kind_matches():
+    # The relayer is called twice, so one provider can time out for the leader
+    # and come back stale for the validator. Both reads still end in the same
+    # error kind, which is all the validator compares.
+    set_quote_pair(
+        [("kraken", 1906940000)],
+        [("kraken", 1906940000)],
+        leader_dropped=[("coinbase", "timeout")],
+        validator_dropped=[("coinbase", "stale")],
+    )
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id).startswith("insufficient sources")
+
+
+def test_consensus_disagrees_when_only_one_read_is_usable():
+    # A broken read must never be able to accept a verdict on its own.
+    set_quote_pair([("kraken", 1906940000)], AGREEING)
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    assert expected_error(contract, task_id) == "validator disagreed"
+
+
+def test_a_duplicate_provider_name_does_not_count_twice():
+    # The same source under a different spelling must not satisfy the rule that
+    # two independent sources are required.
+    set_quote_pair(
+        [("kraken", 1906940000), (" KRAKEN ", 1906940000)],
+        [("kraken", 1906940000), (" KRAKEN ", 1906940000)],
+    )
+    contract = new_contract()
+    task_id = create_and_answer(contract, "1906.94")
+
+    message = expected_error(contract, task_id)
+
+    assert message.startswith("insufficient sources")
+    assert "duplicate_source" in message
+
+
+def test_unusable_error_kind_maps_every_real_reference_error():
+    # The mapping is checked against messages the contract actually produces,
+    # never against hand-typed strings.
+    contract = new_contract()
+
+    def message(snapshot, tolerance=100):
+        try:
+            contract._reference_from_snapshot(json.dumps(snapshot), tolerance)
+        except _FakeRuntime.vm.UserError as exc:
+            return str(exc)
+        raise AssertionError("expected a UserError")
+
+    cases = [
+        ({"providers": [], "dropped": []}, "insufficient sources"),
+        (
+            {"providers": [["kraken", 1906940000]],
+             "dropped": [{"name": "coingecko", "reason": "stale now_ms=1 timestamp_ms=2 age_ms=3"}]},
+            "insufficient sources",
+        ),
+        (
+            {"providers": [["kraken", 0], ["coinbase", 0]], "dropped": []},
+            "relayer returned an invalid price",
+        ),
+        (
+            {"providers": [["coingecko", 1900000000], ["kraken", 3000000000], ["coinbase", 3100000000]],
+             "dropped": []},
+            "insufficient agreeing sources",
+        ),
+        (
+            {"providers": [["kraken", 1900000000], ["coinbase", 1960000000]], "dropped": []},
+            "spread too wide",
+        ),
+    ]
+
+    kind = _LOADED["module"]._unusable_error_kind
+    generated = []
+    for snapshot, expected in cases:
+        raw = message(snapshot)
+        generated.append(raw)
+        assert kind(raw) == expected, (raw, kind(raw))
+
+    # At least one generated message really carries the clock tail, so this test
+    # is not passing on messages that never had node-dependent text.
+    assert any("now_ms=" in raw for raw in generated)
+    # Unlisted errors compare as full text: a new kind can disagree, never
+    # falsely agree.
+    assert kind("some new error 42") == "some new error 42"
