@@ -12,11 +12,11 @@ The relayer is a transport and validation adapter. It does not decide whether an
 
 ## Consensus design
 
-Each validator independently executes the external quote request inside `gl.eq_principle.prompt_comparative`. The contract validates the returned payload before it participates in the comparison.
+Each validator independently executes the external quote request, and the two reads are compared by a custom validator passed to `gl.vm.run_nondet_unsafe(leader_fn, validator_fn)` in `_quote_snapshot` (`contracts/agent_judge.py`). Neither `gl.eq_principle.strict_eq` nor `gl.eq_principle.prompt_comparative` is used.
 
-The normalized quote contains the trading pair, integer price in 1e-6 units, source identifier, reference value, and quote timing metadata.
+The compared snapshot contains only the normalized trading pair, the provider list as sorted `[name, price_x1e6]` pairs, and the relayer's dropped list as `{name, reason}` entries. Prices are integers in 1e-6 units. Provider timestamps and `age_ms` are not part of the snapshot, and there is no source or reference field.
 
-Strict byte-for-byte equality is not used because independent validators fetch live data at slightly different moments. The comparison principle requires the pair, source, and reference to match exactly. Price values may differ by up to 50 bps. Timestamp and age metadata may differ as long as each validator independently satisfies the freshness and timestamp checks.
+The validator accepts the leader snapshot only if the normalized pair matches, both snapshots produce a usable reference, the two medians differ by at most `consensus_tolerance_bps` (state field, default 50, range 1–500), and both sides reach the same accepted/rejected outcome. Freshness is judged per provider on each node's own clock by `_quote_timestamp_verdict` before the provider list is compared, so a provider outside its freshness window is dropped instead of making honest validators disagree. When both snapshots are unusable, the validator requires the two `UserError` messages to be identical, and those messages carry the dropped reasons together with the observed clock values.
 
 After consensus returns, the contract deterministically compares the submitted answer with the agreed live price using the task's `tolerance_bps`.
 
@@ -64,6 +64,7 @@ In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect 
 1. **Trust assumption (relayer as aggregator)**: The contract does not allowlist individual source names on-chain; the relayer is trusted as an aggregator. The contract enforces the overall trading pair match, per-source freshness/timestamp rules, and parseable prices, but does not verify whether exchange names match an on-chain allowlist.
 2. **Clock skew discrepancy**: `docs/fix_status_report.md` records `CLOCK_SKEW_MS = 5_000` (5 s), whereas the contract code has `CLOCK_SKEW_MS = 300_000` (5 min, inherited from `origin/main`). This discrepancy is unresolved and the 300 s value has **not** been validated on-chain. It is an observed workaround from `af5adcb` (studionet GenVM lag), not a measured requirement. Quotes up to 300 s in the future relative to the node's local clock are accepted.
 3. **Runner version & GenVM v0.4 migration**: The Depends header specifies an older runner (`# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`). `genvm-linter` reports a newer runner available (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`). GenLayer announced GenVM v0.3 removal in studio-next in favor of v0.4. Because the contract has no `__receive__` or `salt_nonce`, migration is expected to be small (runner hash), but nothing has been migrated or tested on v0.4.
+4. **Custom validator is the trust surface**: consensus runs through `gl.vm.run_nondet_unsafe` with validator logic written in this repository (`_quote_snapshot`, introduced in `b580f8b`), so agreement is only as sound as that code — unlike a built-in equivalence principle. The recorded reason for leaving `strict_eq` is that live provider prices are never byte-identical across two fetches (`docs/v2-notes.md`); there is no recorded reason for choosing `run_nondet_unsafe` over `prompt_comparative`.
 
 ## Known limitations and future hardening
 

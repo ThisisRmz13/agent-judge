@@ -61,7 +61,7 @@ Fix (Step 0): `load_contract()` now wraps the loaded class so that every
 - `create_task(prompt, reference_value, tolerance_bps)` - stores the task,
   owner and tolerance, status `OPEN`.
 - `submit_answer(task_id, answer_value, agent_label)` - status `ANSWERED`.
-- `evaluate(task_id, pair)` - fetches one quote inside `gl.eq_principle.strict_eq`,
+- [v1] `evaluate(task_id, pair)` - fetches one quote inside `gl.eq_principle.strict_eq`,
   compares the answer within `tolerance_bps`, stores a JSON verdict, sets status
   `ACCEPTED` (3) or `REJECTED` (4), credits or removes reputation.
 - `dispute(task_id, pair)` - creator-only, one-shot, re-runs the evaluation.
@@ -105,9 +105,13 @@ which live quotes never guarantee. `_quote_snapshot` now uses
   both sides can compute a reference, the medians differ by at most
   `consensus_tolerance_bps` (state field, default 50, range 1..500), and both
   sides land on the same accepted/rejected answer;
-- provider timestamps and the relayer's `dropped_sources` list are not compared;
+- provider timestamps and the relayer's `dropped_sources` list are not compared
+  on the success path; on the both-unusable path the compared `UserError`
+  messages do carry `now_ms`/`timestamp_ms`/`age_ms`;
 - a malformed leader result or a failed validator fetch counts as disagreement,
   never a crash.
+
+The original v2 plan said to keep `gl.eq_principle.strict_eq` around the web fetch; that was deliberately changed in `b580f8b`.
 
 - Step 6: frontend shows sources, median, spread and a bond input.
 - Step 7: documentation and `verification.md`.

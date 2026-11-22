@@ -1,5 +1,7 @@
 # Steward Fix Status Report
 
+> **Historical report.** Superseded on v2: consensus uses `gl.vm.run_nondet_unsafe` (`b580f8b`) and `CLOCK_SKEW_MS` is `300_000` (`af5adcb`). See `docs/architecture.md` and `verification.md`.
+
 Submission: `32be1da4-80f8-417d-928d-e56703f93381` — Projects / Agent Judge
 Repository: https://github.com/ThisisRmz13/agent-judge
 Last updated: 2026-09-09
