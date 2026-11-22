@@ -4,8 +4,8 @@
 
 - The quote path binds the requested pair: the contract normalizes the requested pair, URL-encodes it into the relayer request, and rejects any response whose returned pair does not match after normalization.
 - Quote freshness is validated independently of relayer self-reporting: the contract compares `timestamp_ms` against its own clock (allowing 300s of clock skew), rejects non-positive or far-future timestamps, and takes `effective_age_ms = max(age_ms, timestamp_age_ms)` so a relayer cannot hide a stale timestamp behind a small reported age. Quotes older than 60 seconds are rejected. The 300s tolerance comes from `af5adcb`, which widened it from 5s after a failure observed on studionet: the same validator accepted the quote in round one and rejected it with `relayer returned an invalid quote timestamp` in round two, which suggests the GenVM clock lagged the relayer's wall clock as the transaction aged across rounds (a hypothesis, not confirmed). 300s is not a measured requirement, and no tx hash or raw log is recorded in the repo; the error already reports `now_ms` and `timestamp_ms`, and Step 8 will record both to measure the real lag.
-- Post-consensus re-validation: after consensus returns, the contract re-checks pair, source, reference, fresh, and price, and re-validates timestamp and age timing through the same `_validate_quote_timing` helper — a forged `fresh=true` flag or fabricated `age_ms` in the consensus output cannot pass final checks. Covered by tampered-consensus tests.
-- Validator agreement tolerates legitimate quote movement: prices from independent validator fetches may differ by up to 50 bps, and timestamp/age may differ; identity fields (pair, source, reference) must match exactly.
+- Post-consensus recomputation: after consensus returns, `_evaluate` recomputes the reference, outlier removal and spread from the agreed snapshot through `_reference_from_snapshot`. There is no second pair/source/reference/timing check after consensus, and the v2 snapshot carries no source or reference field. A forged `fresh=true` flag or a fabricated `age_ms` is caught before the snapshot is compared, in `_quote_timestamp_verdict`.
+- Validator agreement tolerates legitimate quote movement: two independent fetches may differ by up to `consensus_tolerance_bps` (default 50 bps) in their medians; provider timestamps and dropped-source lists are not compared. Only the normalized pair must match exactly, plus the same accepted/rejected outcome.
 
 ## Dispute and reputation fixes
 
@@ -17,7 +17,7 @@
 
 ### Test suites
 
-- **Contract test suite (Python)**: **60 passed** (`python -m pytest -q`)
+- **Contract test suite (Python)**: **65 passed** (`python -m pytest -q`, local run 2026-11-22)
   - Includes the 3 proof tests added in Step 5d:
     1. `test_public_method_signatures_are_exact`: asserts bound and unbound method signatures (`evaluate(self, task_id)`, `dispute(self, task_id)`, `create_task(self, prompt, reference_value, tolerance_bps, pair)`, and `attest_price(self, pair, claimed_value, tolerance_bps)`).
     2. `test_get_task_returns_parsed_verdict_with_bond_fields`: asserts that after evaluation, `get_task` returns `verdict` parsed as a dict object (not double JSON string), and both `bond` (int) and `last_dispute_time` (int) are present.

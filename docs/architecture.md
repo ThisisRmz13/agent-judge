@@ -6,7 +6,16 @@ Agent Judge is a GenLayer Intelligent Contract that evaluates an agent's submitt
 
 The current trust boundary is:
 
-`Agent -> Intelligent Contract -> Equivalence Principle -> Cloudflare Worker -> Kraken API`
+```text
+Agent
+  -> Intelligent Contract (AgentJudge)
+       leader_fn:    fetch /quote, judge freshness per provider, normalize
+       validator_fn: own fetch, pair check, median drift, same outcome
+     both run inside gl.vm.run_nondet_unsafe
+  -> Cloudflare Worker (agent-judge-v2, relayer/worker.js) /quote
+       Kraken, Bybit, OKX -> per-provider price + timestamp, plus dropped sources
+  -> median, outlier removal and spread computed from the agreed snapshot
+```
 
 The relayer is a transport and validation adapter. It does not decide whether an answer passes, does not write contract state, and does not award reputation.
 
@@ -16,17 +25,19 @@ Each validator independently executes the external quote request, and the two re
 
 The compared snapshot contains only the normalized trading pair, the provider list as sorted `[name, price_x1e6]` pairs, and the relayer's dropped list as `{name, reason}` entries. Prices are integers in 1e-6 units. Provider timestamps and `age_ms` are not part of the snapshot, and there is no source or reference field.
 
-The validator accepts the leader snapshot only if the normalized pair matches, both snapshots produce a usable reference, the two medians differ by at most `consensus_tolerance_bps` (state field, default 50, range 1–500), and both sides reach the same accepted/rejected outcome. Freshness is judged per provider on each node's own clock by `_quote_timestamp_verdict` before the provider list is compared, so a provider outside its freshness window is dropped instead of making honest validators disagree. When both snapshots are unusable, the validator requires the two `UserError` messages to be identical, and those messages carry the dropped reasons together with the observed clock values.
+The validator accepts the leader snapshot only if the normalized pair matches, both snapshots produce a usable reference, the two medians differ by at most `consensus_tolerance_bps` (state field, default 50, range 1–500), and both sides reach the same accepted/rejected outcome. Freshness is judged per provider on each node's own clock by `_quote_timestamp_verdict` before the provider list is compared, so a provider outside its freshness window is dropped instead of making honest validators disagree. When both snapshots are unusable, the validator compares only the error kind — a stable key drawn from `UNUSABLE_ERROR_KINDS` (`contracts/agent_judge.py:27`) through `_unusable_error_kind` (`:35`), never the full `UserError` text. Provider names, per-provider reasons and the observed `now_ms`/`timestamp_ms`/`age_ms` stay in the final error message the caller sees, but they never decide agreement. A new `UserError` raised in `_reference_from_snapshot` must be added to `UNUSABLE_ERROR_KINDS`; until then it is compared by full text, which is fail-closed: it can cause disagreement between honest nodes, never a false agreement.
+
+Provider names are deduplicated inside `_fetch_snapshot` after `strip().lower()` (`contracts/agent_judge.py:223`). The first occurrence is kept and every later spelling is dropped with reason `duplicate_source`, regardless of freshness — so a stale first entry followed by a fresh duplicate of the same source loses both. This stops one provider name from satisfying the "at least two independent sources" rule on its own.
 
 After consensus returns, the contract deterministically compares the submitted answer with the agreed live price using the task's `tolerance_bps`.
 
 ## Kraken adapter
 
-The current live provider is Kraken. The Cloudflare Worker calls the public Kraken ticker endpoint, which needs no API key and no secret binding.
+The Worker calls the public Kraken, Bybit and OKX ticker endpoints; none of them needs an API key or a secret binding. Kraken is one of the three active sources (`PROVIDER_ORDER`, `relayer/providers.js:55`), not the only one.
 
 For a requested pair such as `ETHUSDC`, the adapter normalizes it and requests that pair directly. The response keeps the requested pair as the contract-facing identifier and labels the source `kraken`.
 
-The Kraken ticker payload carries no timestamp, so the adapter takes the quote time from the HTTP `Date` header and derives `age_ms` from it. Everything downstream is unchanged.
+The Kraken ticker payload carries no trade timestamp, and the adapter ignores the HTTP `Date` header: it stamps the quote with its own fetch time (`receivedAt`, `relayer/providers.js:156`) and derives `age_ms = receivedAt - timestamp_ms` (`:365`).
 
 The Node relayer in `relayer/server.js` mirrors this behavior for local development and tests. It is deliberately dependency-injected so tests can use a local fake upstream without a real Kraken request.
 
@@ -65,12 +76,15 @@ In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect 
 2. **Clock skew discrepancy**: `docs/fix_status_report.md` records `CLOCK_SKEW_MS = 5_000` (5 s), whereas the contract code has `CLOCK_SKEW_MS = 300_000` (5 min, inherited from `origin/main`). This discrepancy is unresolved and the 300 s value has **not** been validated on-chain. It is an observed workaround from `af5adcb` (studionet GenVM lag), not a measured requirement. Quotes up to 300 s in the future relative to the node's local clock are accepted.
 3. **Runner version & GenVM v0.4 migration**: The Depends header specifies an older runner (`# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`). `genvm-linter` reports a newer runner available (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`). GenLayer announced GenVM v0.3 removal in studio-next in favor of v0.4. Because the contract has no `__receive__` or `salt_nonce`, migration is expected to be small (runner hash), but nothing has been migrated or tested on v0.4.
 4. **Custom validator is the trust surface**: consensus runs through `gl.vm.run_nondet_unsafe` with validator logic written in this repository (`_quote_snapshot`, introduced in `b580f8b`), so agreement is only as sound as that code — unlike a built-in equivalence principle. The recorded reason for leaving `strict_eq` is that live provider prices are never byte-identical across two fetches (`docs/v2-notes.md`); there is no recorded reason for choosing `run_nondet_unsafe` over `prompt_comparative`.
+5. **Kind-only comparison on the unusable path**: the compared key is deliberately stricter than "both snapshots unusable". A leader reporting `insufficient sources` and a validator reporting `insufficient agreeing sources` disagree, because the error kinds differ. This can reject some honest readings in exchange for never letting two nodes agree on a different diagnosis, and it makes `UNUSABLE_ERROR_KINDS` a maintenance point for every new `UserError` in `_reference_from_snapshot`.
 
 ## Known limitations and future hardening
 
-### Single data source risk
+### Provider availability risk
 
-Kraken is currently the single external provider. If it is unavailable or returns data outside the freshness window, evaluation can fail. Binance and CoinGecko both answered `403` from the Worker's egress during the provider change, which is why they are not used here.
+Three sources are active (Kraken, Bybit, OKX), so one exchange failing no longer loses the whole evaluation: the contract needs at least two surviving sources (`MIN_SOURCES`) and reports the rest with their drop reason. Losing two of the three still fails with `insufficient sources`.
+
+Two providers were removed during the provider change. CoinGecko is recorded in `relayer/providers.js:39` and commit `75d20b4` as answering `403` from Worker egress; working notes also say it needs an explicit User-Agent and was never retested from Worker egress, but neither point is recorded in the repository. The Binance removal (`5068f51`) has no recorded reason anywhere in the repository. Both are reported during the provider change and not re-verified for v2.
 
 ### Pair semantics
 
@@ -78,7 +92,7 @@ The adapter passes the requested pair through to Kraken, so `ETHUSDC` is the rea
 
 ### Multi-source validation
 
-A production version should query at least one additional independent source inside the same non-deterministic evaluation flow and require cross-source agreement.
+Cross-source agreement runs in the non-deterministic evaluation flow today: `_reference_from_snapshot` requires at least two surviving sources, removes sources further than twice the task tolerance from the median, and rejects a spread above `max_spread_bps`.
 
 ### Frontend
 

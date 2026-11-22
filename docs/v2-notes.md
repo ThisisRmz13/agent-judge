@@ -106,8 +106,12 @@ which live quotes never guarantee. `_quote_snapshot` now uses
   `consensus_tolerance_bps` (state field, default 50, range 1..500), and both
   sides land on the same accepted/rejected answer;
 - provider timestamps and the relayer's `dropped_sources` list are not compared
-  on the success path; on the both-unusable path the compared `UserError`
-  messages do carry `now_ms`/`timestamp_ms`/`age_ms`;
+  on either path; on the both-unusable path only the stable error kind from
+  `UNUSABLE_ERROR_KINDS` is compared, while `now_ms`/`timestamp_ms`/`age_ms`
+  remain in the reported message and never decide agreement;
+- provider names are deduplicated after `strip().lower()`; the first occurrence
+  is kept and later ones are dropped as `duplicate_source` whatever their
+  freshness, so a stale first entry plus a fresh duplicate loses both;
 - a malformed leader result or a failed validator fetch counts as disagreement,
   never a crash.
 
