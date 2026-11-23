@@ -51,7 +51,8 @@
 // This module is shared by the Cloudflare Worker, the local Node server and the
 // tests. It never reads process.env at import time; settings arrive via options.env.
 
-// The three active providers. mockQuote and /health read this list.
+// The four configured providers; Bitstamp is added to the active set only
+// when ENABLE_BITSTAMP === '1'. mockQuote and /health read this list.
 export const PROVIDER_ORDER = ['kraken', 'bybit', 'okx', 'bitstamp'];
 
 export const DEFAULTS = {
@@ -125,7 +126,8 @@ export function providerDefinitions(env = {}) {
   const coinbaseExchangeUrl =
     env.COINBASE_EXCHANGE_API_URL || 'https://api.exchange.coinbase.com';
 
-  // Active providers: kraken, bybit, okx.
+  // Active providers: kraken, bybit, okx. bitstamp is appended only when
+  // ENABLE_BITSTAMP === '1' (see the disabled-provider spread below).
   const active = [
     {
       name: 'kraken',

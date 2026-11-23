@@ -13,7 +13,7 @@ Agent
        validator_fn: own fetch, pair check, median drift, same outcome
      both run inside gl.vm.run_nondet_unsafe
   -> Cloudflare Worker (agent-judge-v2, relayer/worker.js) /quote
-       Kraken, Bybit, OKX -> per-provider price + timestamp, plus dropped sources
+       Kraken, Bybit, OKX, Bitstamp -> per-provider price + timestamp, plus dropped sources
   -> median, outlier removal and spread computed from the agreed snapshot
 ```
 
@@ -33,7 +33,7 @@ After consensus returns, the contract deterministically compares the submitted a
 
 ## Kraken adapter
 
-The Worker calls the public Kraken, Bybit and OKX ticker endpoints; none of them needs an API key or a secret binding. Kraken is one of the three active sources (`PROVIDER_ORDER`, `relayer/providers.js:55`), not the only one.
+The Worker calls the public Kraken, Bybit, OKX and Bitstamp ticker endpoints; none of them needs an API key or a secret binding. `PROVIDER_ORDER` (`relayer/providers.js:55`) lists four sources, but Bitstamp is only appended by `providerDefinitions` when `ENABLE_BITSTAMP === "1"` (`relayer/providers.js:211`); without the flag the active set is Kraken, Bybit and OKX. Kraken is not the only source.
 
 For a requested pair such as `ETHUSDC`, the adapter normalizes it and requests that pair directly. The response keeps the requested pair as the contract-facing identifier and labels the source `kraken`.
 
@@ -66,7 +66,7 @@ In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect 
 
 - **Pair bound to task at `create_task`**: The trading pair is supplied at task creation (`create_task(prompt, reference_value, tolerance_bps, pair)`) and bound immutably into task storage (`task_data`), preventing pair manipulation during evaluation.
 - **`evaluate(task_id)` and `dispute(task_id)` take no pair**: Both methods retrieve the trading pair directly from the task's state, removing the redundant and spoofable `pair` parameter from caller inputs.
-- **Multi-source verdict view**: The relayer fetches multi-source quotes (Kraken, Bybit, OKX) and computes median and spread; the contract validates freshness per source on the node's local clock, drops outliers, checks spread against `max_spread_bps`, and stores the full structured verdict.
+- **Multi-source verdict view**: The relayer fetches multi-source quotes (Kraken, Bybit, OKX, Bitstamp) and computes median and spread; the contract validates freshness per source on the node's local clock, drops outliers, checks spread against `max_spread_bps`, and stores the full structured verdict.
 - **Payable dispute with GEN bond**: `dispute(task_id)` is `@gl.public.write.payable`. A dispute requires a minimum GEN bond (`min_dispute_bond`, default 1 GEN), respects `dispute_cooldown_seconds` (60 s), and is capped at `max_disputes_per_task` (3). If a dispute flips the verdict, the bond is refunded via `emit_transfer`; otherwise, the bond is forfeited to the contract (`forfeited_bonds`).
 - **Enriched `get_task`**: `get_task(task_id)` returns a JSON string where `verdict` is parsed as a JSON object (rather than double-encoded JSON string), and includes `bond` (int) and `last_dispute_time` (int) alongside `disputes` count.
 
@@ -77,12 +77,18 @@ In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect 
 3. **Runner version & GenVM v0.4 migration**: The Depends header specifies an older runner (`# { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }`). `genvm-linter` reports a newer runner available (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`). GenLayer announced GenVM v0.3 removal in studio-next in favor of v0.4. Because the contract has no `__receive__` or `salt_nonce`, migration is expected to be small (runner hash), but nothing has been migrated or tested on v0.4.
 4. **Custom validator is the trust surface**: consensus runs through `gl.vm.run_nondet_unsafe` with validator logic written in this repository (`_quote_snapshot`, introduced in `b580f8b`), so agreement is only as sound as that code — unlike a built-in equivalence principle. The recorded reason for leaving `strict_eq` is that live provider prices are never byte-identical across two fetches (`docs/v2-notes.md`); there is no recorded reason for choosing `run_nondet_unsafe` over `prompt_comparative`.
 5. **Kind-only comparison on the unusable path**: the compared key is deliberately stricter than "both snapshots unusable". A leader reporting `insufficient sources` and a validator reporting `insufficient agreeing sources` disagree, because the error kinds differ. This can reject some honest readings in exchange for never letting two nodes agree on a different diagnosis, and it makes `UNUSABLE_ERROR_KINDS` a maintenance point for every new `UserError` in `_reference_from_snapshot`.
+6. **Provider observability (live Worker, 2026-11-23, 3 samples)**:
+   - Kraken `age_ms` is always 0: the adapter uses fetch time as the timestamp (`relayer/providers.js:156`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
+   - Bitstamp `timestamp` advances to the current second on each call (`:19.000`, `:30.000`, `:52.000` in 3 consecutive reads), suggesting it records HTTP response time, not last-trade time. This is unconfirmed (3 samples only); treat Bitstamp freshness as a best-effort proxy.
+   - Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown — may be transient egress blocking.
+   - Each `evaluate` call makes two independent relayer reads (leader and validator); outlier removal (`_reference_from_snapshot`, `contracts/agent_judge.py:351–359`) drops any source more than twice the task `tolerance_bps` from the median, which limits the effect of one stale source but does not eliminate the risk if two sources are stale simultaneously.
+   - Nothing above is verified on-chain.
 
 ## Known limitations and future hardening
 
 ### Provider availability risk
 
-Three sources are active (Kraken, Bybit, OKX), so one exchange failing no longer loses the whole evaluation: the contract needs at least two surviving sources (`MIN_SOURCES`) and reports the rest with their drop reason. Losing two of the three still fails with `insufficient sources`.
+Four sources are configured (Kraken, Bybit, OKX, Bitstamp); without `ENABLE_BITSTAMP="1"` only three are active. One exchange failing no longer loses the whole evaluation: the contract needs at least two surviving sources (`MIN_SOURCES`) and reports the rest with their drop reason. Losing two of the three active sources (or three of four when Bitstamp is enabled) still fails with `insufficient sources`.
 
 Two providers were removed during the provider change. CoinGecko is recorded in `relayer/providers.js:39` and commit `75d20b4` as answering `403` from Worker egress; working notes also say it needs an explicit User-Agent and was never retested from Worker egress, but neither point is recorded in the repository. The Binance removal (`5068f51`) has no recorded reason anywhere in the repository. Both are reported during the provider change and not re-verified for v2.
 

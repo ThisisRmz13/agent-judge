@@ -22,7 +22,7 @@
     1. `test_public_method_signatures_are_exact`: asserts bound and unbound method signatures (`evaluate(self, task_id)`, `dispute(self, task_id)`, `create_task(self, prompt, reference_value, tolerance_bps, pair)`, and `attest_price(self, pair, claimed_value, tolerance_bps)`).
     2. `test_get_task_returns_parsed_verdict_with_bond_fields`: asserts that after evaluation, `get_task` returns `verdict` parsed as a dict object (not double JSON string), and both `bond` (int) and `last_dispute_time` (int) are present.
     3. `test_relayer_pair_mismatch_is_rejected`: asserts that when the relayer returns a mismatched trading pair, `evaluate` raises `UserError("relayer returned a different trading pair")`.
-- **Relayer test suite (Node)**: **48 passed** (`npm test` in `relayer/`)
+- **Relayer test suite (Node)**: **50 passed** (`npm test` in `relayer/`, local run 2026-11-23)
   - Tests multi-provider ordering, native ETH/USDC pairs on Kraken, Bybit, OKX, 429 backoff retries, and error handling.
 - **Frontend test suite (Node)**: **8 passed** (`node --test test/format.test.js` in `frontend/`)
   - Tests formatting, unit conversions, big integer safety, and status parsing.

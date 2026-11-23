@@ -81,7 +81,8 @@ const okx = (price, ts = FRESH) => ({
 });
 
 // Bitstamp: GET /api/v2/ticker/ethusdc/
-//   { last, timestamp: unix-seconds (HTTP response time), market_type: "SPOT" }
+//   { last, timestamp: unix-seconds (meaning unverified; observed as HTTP response
+//   time in 3 live calls on 2026-11-23, not confirmed as last-trade time), market_type: "SPOT" }
 const bitstamp = (price, seconds = Math.floor(FRESH / 1000)) => ({
   body: {
     last: String(price),

@@ -19,14 +19,16 @@ compared against a recorded starting point.
 - Hosting: Cloudflare Worker `agent-judge-v2` (`relayer/worker.js` and
   `relayer/wrangler.toml`). The live v1 relayer stays deployed under the name
   `agent-judge` and is never overwritten. Netlify builds the frontend only.
+- Live URL: `https://agent-judge-v2.mr-aliramezani2.workers.dev`. Version ID at
+  the 2026-11-23 check: `4fc69287-fb93-4f1e-9102-fdacebaa2e48`.
 - Shared module: `relayer/providers.js` is used by the Worker, the local Node
   server and the tests; it reads settings only from an `env` object, never from
   `process.env`, and it never needs the Cache API.
-- Sources, all quoting ETH/USDC natively: OKX (`instId=ETH-USDC`), Bybit
-  (`symbol=ETHUSDC`), Bitstamp (`/api/v2/ticker/ethusdc/`) and Coinbase Exchange
-  (`/products/ETH-USDC/ticker`, needs a User-Agent). CoinGecko was removed
-  (403 to Cloudflare egress), CoinCap has no DNS, and the Coinbase v2 spot API
-  answers USD markets only, so it was removed as a limitation.
+- Sources, all quoting ETH/USDC natively: Kraken (`/0/public/Ticker`), Bybit
+  (`/v5/market/tickers`), OKX (`/api/v5/market/ticker`), and Bitstamp
+  (`/api/v2/ticker/ethusdc/`, enabled by `ENABLE_BITSTAMP="1"` in `wrangler.toml`).
+  CoinGecko was removed (403 to Cloudflare egress), CoinCap has no DNS, and the
+  Coinbase Exchange delisted ETH-USDC (HTTP 400).
 - Caching is best effort: an in-isolate Map is not visible on `*.workers.dev`,
   so repeated calls can each hit the exchanges; timestamps and `age_ms` are
   always the ones the exchange reported, never refreshed by the Worker.

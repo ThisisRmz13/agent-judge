@@ -117,6 +117,26 @@ The relayer is deployed as a Cloudflare Worker from `ThisisRmz13/agent-judge` (`
 
 The live adapter implementation is in `relayer/server.js` / `relayer/worker.js`, and the contract is configured to call that URL through its nondeterministic web request path.
 
+## Live Worker check (2026-11-23)
+
+Worker: `https://agent-judge-v2.mr-aliramezani2.workers.dev`, Version ID `4fc69287-fb93-4f1e-9102-fdacebaa2e48`.
+
+`/health` response: `sources` = [kraken, bybit, okx, bitstamp], `min_sources` = 2.
+
+Three `/quote?pair=ETHUSDC&reference=1720` calls ~10 s apart:
+
+| Call | sources_count | dropped_sources | spread_bps | age_ms range |
+|------|--------------|-----------------|------------|--------------|
+| 1    | 4            | []              | 5.47       | 0–987        |
+| 2    | 4            | []              | 4.89       | 0–987        |
+| 3    | 4            | []              | 5.82       | 0–987        |
+
+Observations (3 samples; nothing verified on-chain):
+- Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown.
+- Bitstamp price was 1720.25 in all 3 calls; `timestamp` advanced to the current second on each call, suggesting HTTP response time, not last-trade time (unconfirmed, 3 samples).
+- Kraken `age_ms` was 0 in all calls: the adapter uses fetch time as the timestamp (`relayer/providers.js`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
+- These 3 samples say nothing about long-run availability.
+
 ## Notes for the steward
 
-The code-level and documentation items listed above were updated for v2. Nothing is verified on-chain or against the live v2 Worker yet. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local run on 2026-11-22 is 65 Python tests, 48 relayer tests and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
+The code-level and documentation items listed above were updated for v2. Nothing is verified on-chain or against the live v2 Worker yet. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 65 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.

@@ -10,7 +10,7 @@ A GenLayer Intelligent Contract that evaluates agent answers against an external
 - **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
 - **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.
 - **Payable disputes with GEN bond**: Calling `dispute` requires a minimum GEN bond (`min_dispute_bond`), enforces a cooldown window between attempts (`dispute_cooldown_seconds`), and caps attempts per task (`max_disputes_per_task`).
-- **Multi-source quote validation**: Relayer queries Kraken, Bybit, and OKX simultaneously, returning median and spread. Contract enforces per-source clock freshness and spread limits.
+- **Multi-source quote validation**: Relayer queries four exchanges — Kraken, Bybit and OKX active, plus Bitstamp enabled by `ENABLE_BITSTAMP="1"` — returning median and spread. Contract enforces per-source clock freshness and spread limits.
 - **Cross-contract price attestation**: Added `attest_price` and `attest_price_for` for asynchronous callbacks into external contracts such as ProofCourt.
 
 ## Relayer
@@ -20,8 +20,9 @@ as `agent-judge-v2` so the live v1 Worker named `agent-judge` is never
 overwritten):
 
 - `GET /health` reports the mode, the minimum source count and the provider order.
-  The active sources are OKX, Bybit, Bitstamp and Coinbase Exchange, all of which
-  quote ETH/USDC natively; every drop keeps its reason in `dropped_sources`.
+  The active sources are Kraken, Bybit and OKX; Bitstamp is added when
+  `ENABLE_BITSTAMP="1"` is set in `relayer/wrangler.toml`. Every drop keeps its
+  reason in `dropped_sources`.
 - Caching is best effort only: the in-isolate Map is not visible on
   `*.workers.dev`, so two calls can both hit the exchanges. Provider `timestamp`
   and `age_ms` are always the exchange's own values, never refreshed by the Worker.
@@ -29,9 +30,9 @@ overwritten):
   median, the spread and every dropped source with its reason.
 
 Netlify now builds and serves the frontend only; `netlify.toml` no longer
-defines functions or `/quote` and `/health` redirects. The Worker URL is recorded
-in `docs/v2-notes.md` once it is deployed, and the contract's default
-`relayer_url` is only repointed after that.
+defines functions or `/quote` and `/health` redirects. The Worker URL is a required
+argument to the contract constructor (`AgentJudge("https://agent-judge-v2.mr-aliramezani2.workers.dev")`);
+the contract has no default `relayer_url`.
 
 ## Quality-bar mapping
 
