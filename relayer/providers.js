@@ -25,11 +25,11 @@
 // Disabled by default (parsers kept; enable with env flags):
 //
 //   bitstamp (ENABLE_BITSTAMP=1):
-//              `last` is the last-trade price, which can be arbitrarily stale on
-//              illiquid markets. The response `timestamp` is the HTTP response
-//              time, NOT the trade time, so a stale price arrives with a fresh
-//              timestamp and silently passes the age gate.
-//              Removed: stale price with fresh timestamp.
+//              `last` is the last-trade price. The adapter converts the exchange's
+//              JSON `timestamp` field (unix seconds) to ms, so the age gate judges
+//              whatever that field reports; whether it is trade time or response
+//              time is not verified here. `last` can be stale on a thin book.
+//              Enabled as an additional source.
 //
 //   coinbase-exchange (ENABLE_COINBASE_EXCHANGE=1):
 //              ETH-USDC was delisted. Endpoint returns HTTP 400 "Not allowed for
@@ -52,7 +52,7 @@
 // tests. It never reads process.env at import time; settings arrive via options.env.
 
 // The three active providers. mockQuote and /health read this list.
-export const PROVIDER_ORDER = ['kraken', 'bybit', 'okx'];
+export const PROVIDER_ORDER = ['kraken', 'bybit', 'okx', 'bitstamp'];
 
 export const DEFAULTS = {
   maxAgeMs: 60000,

@@ -30,6 +30,9 @@ const ENV_ALL = {
   ENABLE_COINBASE_EXCHANGE: '1',
 };
 
+// ENV with bitstamp enabled (the deployed Worker's setting).
+const ENV_BITSTAMP = { ...ENV, ENABLE_BITSTAMP: '1' };
+
 function fakeFetch(routes) {
   const calls = [];
   const impl = async (url) => {
@@ -113,8 +116,8 @@ async function quoteWith(name, routes, env = ENV, extraOpts = {}) {
 
 // --- provider set -------------------------------------------------------------
 
-test('PROVIDER_ORDER is exactly kraken, bybit, okx', () => {
-  assert.deepEqual(PROVIDER_ORDER, ['kraken', 'bybit', 'okx']);
+test('PROVIDER_ORDER is exactly kraken, bybit, okx, bitstamp', () => {
+  assert.deepEqual(PROVIDER_ORDER, ['kraken', 'bybit', 'okx', 'bitstamp']);
 });
 
 test('default active set is kraken, bybit, okx (no bitstamp or coinbase-exchange)', () => {
@@ -683,6 +686,57 @@ test('failing providers are dropped with their reasons', async () => {
   assert.equal(payload.sufficient, false);
   assert.deepEqual(payload.dropped_sources, [
     { name: 'bybit', reason: 'request_failed' },
+    { name: 'okx', reason: 'http_503' },
+  ]);
+});
+
+test('Bybit 403 with three fresh sources -> sufficient with sources_count 3', async () => {
+  const fetchImpl = fakeFetch({
+    'kraken.test': kraken(1809.47),
+    'bybit.test': { status: 403, body: {} },
+    'okx.test': okx(1809.47),
+    'bitstamp.test': bitstamp(1809.47),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV_BITSTAMP,
+    providers: defaultProviders(ENV_BITSTAMP),
+    fetchImpl,
+    now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
+  });
+
+  assert.equal(payload.sources_count, 3);
+  assert.equal(payload.sufficient, true);
+  assert.equal(payload.median_price_x1e6, 1809470000);
+  assert.equal(payload.spread_bps, 0);
+  assert.deepEqual(payload.dropped_sources, [{ name: 'bybit', reason: 'http_403' }]);
+});
+
+test('Bybit and OKX down -> Kraken and Bitstamp still meet min sources', async () => {
+  const fetchImpl = fakeFetch({
+    'kraken.test': kraken(1809.47),
+    'bybit.test': { status: 403, body: {} },
+    'okx.test': { status: 503, body: {} },
+    'bitstamp.test': bitstamp(1809.47),
+  });
+
+  const payload = await liveQuote({
+    pair: 'ETH/USDC',
+    env: ENV_BITSTAMP,
+    providers: defaultProviders(ENV_BITSTAMP),
+    fetchImpl,
+    now: () => NOW,
+    sleep: async () => {},
+    random: () => 0.5,
+  });
+
+  assert.equal(payload.sources_count, 2);
+  assert.equal(payload.sufficient, true);
+  assert.deepEqual(payload.dropped_sources, [
+    { name: 'bybit', reason: 'http_403' },
     { name: 'okx', reason: 'http_503' },
   ]);
 });
