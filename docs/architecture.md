@@ -80,7 +80,7 @@ In v2, disputes require a GEN bond (`min_dispute_bond`, default 1 GEN), respect 
 6. **Provider observability (live Worker, 2026-11-23, 3 samples)**:
    - Kraken `age_ms` is always 0: the adapter uses fetch time as the timestamp (`relayer/providers.js:156`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
    - Bitstamp `timestamp` advances to the current second on each call (`:19.000`, `:30.000`, `:52.000` in 3 consecutive reads), suggesting it records HTTP response time, not last-trade time. This is unconfirmed (3 samples only); treat Bitstamp freshness as a best-effort proxy.
-   - Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown — may be transient egress blocking.
+   - Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown — may be transient.
    - Each `evaluate` call makes two independent relayer reads (leader and validator); outlier removal (`_reference_from_snapshot`, `contracts/agent_judge.py:351–359`) drops any source more than twice the task `tolerance_bps` from the median, which limits the effect of one stale source but does not eliminate the risk if two sources are stale simultaneously.
    - Nothing above is verified on-chain.
 

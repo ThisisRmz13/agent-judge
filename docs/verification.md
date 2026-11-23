@@ -101,11 +101,11 @@ The only recorded Actions run for this implementation is `b9f9634` (below). The 
 
 - `b9f9634` — https://github.com/ThisisRmz13/agent-judge/actions/runs/34350684187 — `success` (historical, `main` line)
 
-Current local verification (2026-11-22):
+Current local verification (2026-11-22; relayer re-run 2026-11-23):
 
 ```text
 python -m pytest -q                        → 65 passed  (behavior 45, quote agreement 10, static 10)
-npm test (relayer)                         → 48 passed
+npm test (relayer)                         → 50 passed
 node --test test/format.test.js (frontend) → 8 passed
 ```
 
@@ -125,11 +125,13 @@ Worker: `https://agent-judge-v2.mr-aliramezani2.workers.dev`, Version ID `4fc692
 
 Three `/quote?pair=ETHUSDC&reference=1720` calls ~10 s apart:
 
-| Call | sources_count | dropped_sources | spread_bps | age_ms range |
-|------|--------------|-----------------|------------|--------------|
-| 1    | 4            | []              | 5.47       | 0–987        |
-| 2    | 4            | []              | 4.89       | 0–987        |
-| 3    | 4            | []              | 5.82       | 0–987        |
+| Call | sources_count | dropped_sources | spread_bps |
+|------|--------------|-----------------|------------|
+| 1    | 4            | []              | 5.47       |
+| 2    | 4            | []              | 4.89       |
+| 3    | 4            | []              | 5.82       |
+
+age_ms across the 3 calls ranged 0–987.
 
 Observations (3 samples; nothing verified on-chain):
 - Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown.
