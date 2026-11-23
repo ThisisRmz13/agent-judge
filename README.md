@@ -5,7 +5,7 @@ A GenLayer Intelligent Contract that evaluates agent answers against an external
 ## What's new in v2
 
 > [!NOTE]
-> v2 development is completed on branch `v2` and is **not yet deployed** to Studionet. The contract address in the repository and frontend (`0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`) and the interaction instructions below describe the deployed v1 contract. Live v2 deployment is scheduled for Step 8.
+> v2 is deployed on Studionet at `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (tx `0xe53668c2d9b0aaccd9f6a58d9acfe9a18112a811a391820b0a9c28c5dbaaaef2`, FINALIZED, MAJORITY_AGREE). The frontend default and the interaction instructions below target v2. The v1 contract remains at `0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`.
 
 - **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
 - **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.

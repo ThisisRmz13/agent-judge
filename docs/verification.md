@@ -61,7 +61,7 @@ Tampered-consensus coverage:
 
 These four live in `tests/test_quote_agreement.py` (lines 81–128). Each one drops a single tampered `coinbase` entry while `coingecko` and `kraken` survive with `sources_count: 2`, and asserts the stored reason (`stale` / `timestamp_in_future`) plus the reported clock fields. None of them asserts a distinct consensus-rejection message.
 
-**What this does not verify.** `test_consensus_agrees_when_both_reads_only_differ_in_clock_text` (`tests/test_contract_behavior.py:951`) is an in-process simulation: it replaces the contract module's `datetime` with a counting stand-in so the leader and the validator read different clocks. Real validators run as separate GenLayer processes with real clocks, and each calls the relayer separately. Nothing in this document has been verified on-chain or against the live v2 Worker; Step 8 (deploy and on-chain evidence) is still pending.
+**What this does not verify.** `test_consensus_agrees_when_both_reads_only_differ_in_clock_text` (`tests/test_contract_behavior.py:951`) is an in-process simulation: it replaces the contract module's `datetime` with a counting stand-in so the leader and the validator read different clocks. Real validators run as separate GenLayer processes with real clocks, and each calls the relayer separately. On 2026-11-23 one task was run end to end against the deployed v2 contract on Studionet (see "On-chain evidence" below); that is a single task on one day, not a statistical validation of this simulation's claim.
 
 ## 5. Behavioral and static tests
 
@@ -133,12 +133,33 @@ Three `/quote?pair=ETHUSDC&reference=1720` calls ~10 s apart:
 
 age_ms across the 3 calls ranged 0–987.
 
-Observations (3 samples; nothing verified on-chain):
+Observations (3 local samples; the on-chain reads and their results are recorded below):
 - Bybit returned HTTP 403 in all 3 calls on 2026-11-22; answered normally in all 3 calls on 2026-11-23. Cause unknown.
 - Bitstamp price was 1720.25 in all 3 calls; `timestamp` advanced to the current second on each call, suggesting HTTP response time, not last-trade time (unconfirmed, 3 samples).
 - Kraken `age_ms` was 0 in all calls: the adapter uses fetch time as the timestamp (`relayer/providers.js`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
 - These 3 samples say nothing about long-run availability.
 
+## On-chain evidence (Studionet, 2026-11-23)
+
+Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
+
+| Step | Transaction |
+|------|-------------|
+| deploy | `0xe53668c2d9b0aaccd9f6a58d9acfe9a18112a811a391820b0a9c28c5dbaaaef2` |
+| `create_task` | `0xc55c84c05724285849d289b8b6bc5cb5cd48ceb4772ce6a6cf650a5d9c71dfac` |
+| `submit_answer` | `0x9c95827d3e66562bc1a575493eccaf2aa18c6b49e599c39f929fa264e14fa9f3` |
+| `evaluate` | `0xaabfc3db28ded005d481ee4e9ebaa3e704f32b8b187978d99dad21c48ac5bcb9` |
+| `dispute` | `0xb5ce82cae4ce1a654eaf766c05e92703aff5ce04ba5d7cc4a2248dcf5154b7e4` |
+
+Task: `pair=ETHUSDC`, `reference_value=1781.20`, `tolerance_bps=100`, answer `1781.5`, agent label `demo-agent`.
+
+- `evaluate`: accepted, task status 3 (ACCEPTED), `live_price` 1786.65, `difference_bps` 28.82, `spread_bps` 4.76, `sources_count` 3, `agreeing_count` 3, `dropped_sources` = bybit `http_403`.
+- `dispute` with the 1 GEN bond: the verdict did not change, so the bond was forfeited. `disputes` = 1, `bond` = 10^18, `forfeited_bonds` = 10^18.
+- The dispute re-evaluation ran with `sources_count` 2 (bybit `http_403`, okx `http_429`), `spread_bps` 0.84, and still accepted. That exercises the minimum-source boundary on chain.
+- `get_reputation("demo-agent")` returned 1: reputation was credited on the first acceptance and not credited again by the re-evaluation.
+- Bybit `http_403` and OKX `http_429` were therefore observed from validator egress, not only from local probes.
+- Not exercised on chain: `attest_price`, `attest_price_for` (needs a callback contract), and the 300 s clock-skew path (no quote was dropped for staleness or clock skew).
+
 ## Notes for the steward
 
-The code-level and documentation items listed above were updated for v2. Nothing is verified on-chain or against the live v2 Worker yet. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 65 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
+The code-level and documentation items listed above were updated for v2. Deployment and one task cycle are now verified on chain (see "On-chain evidence" above); the cross-contract attestation methods and the clock-skew path are not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 65 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.

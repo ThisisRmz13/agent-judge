@@ -14,6 +14,25 @@ compared against a recorded starting point.
 - SDK dependency: `py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6`
 - Deploy target stays GenLayer Studio. Studio Next currently rejects this contract.
 
+## Deployed v2 contract
+
+- GenLayer Studio address: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`
+- Deploy tx: `0xe53668c2d9b0aaccd9f6a58d9acfe9a18112a811a391820b0a9c28c5dbaaaef2` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
+- Deployer, and the task creator to use for dispute tests: `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`
+- Deployed 2026-11-23 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
+- No contract source change was needed: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
+
+On-chain run on 2026-11-23 (all FINALIZED):
+
+| Step | Transaction |
+|------|-------------|
+| `create_task` | `0xc55c84c05724285849d289b8b6bc5cb5cd48ceb4772ce6a6cf650a5d9c71dfac` |
+| `submit_answer` | `0x9c95827d3e66562bc1a575493eccaf2aa18c6b49e599c39f929fa264e14fa9f3` |
+| `evaluate` | `0xaabfc3db28ded005d481ee4e9ebaa3e704f32b8b187978d99dad21c48ac5bcb9` |
+| `dispute` | `0xb5ce82cae4ce1a654eaf766c05e92703aff5ce04ba5d7cc4a2248dcf5154b7e4` |
+
+`evaluate` accepted the answer (`live_price` 1786.65, `difference_bps` 28.82, 3 sources, bybit dropped `http_403`). The 1 GEN dispute left the verdict unchanged and the bond was forfeited; the re-evaluation ran at exactly 2 sources (bybit `http_403`, okx `http_429`) and still accepted. `get_reputation("demo-agent")` returned 1.
+
 ## Relayer
 
 - Hosting: Cloudflare Worker `agent-judge-v2` (`relayer/worker.js` and
@@ -121,7 +140,7 @@ The original v2 plan said to keep `gl.eq_principle.strict_eq` around the web fet
 
 - Step 6: frontend shows sources, median, spread and a bond input.
 - Step 7: documentation and `verification.md`.
-- Step 8: deploy v2 to Studio and record on-chain evidence.
+- Step 8: deploy v2 to Studio and record on-chain evidence. **DONE 2026-11-23** — see "Deployed v2 contract" above.
 - Step 9: merge to `main`, tag `v2.0.0`, GitHub Release.
 - Step 10: submission material prepared, not submitted.
 
@@ -170,7 +189,7 @@ Local evidence:
   flow, the payload, the release and refund paths, and the rejections for an
   unauthorized caller, a missing judge and an out-of-range tolerance.
 
-On-chain evidence is recorded in Step 8.
+The cross-contract escrow flow has no on-chain evidence yet: `attest_price_for` needs a callback contract and none is deployed on Studionet, so only the behavioral tests above cover it. The task-cycle evidence is under "Deployed v2 contract".
 
 ## v2 Delta vs v1.0.0
 
