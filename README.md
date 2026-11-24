@@ -5,7 +5,7 @@ A GenLayer Intelligent Contract that evaluates agent answers against an external
 ## What's new in v2
 
 > [!NOTE]
-> v2 is deployed on Studionet at `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`, FINALIZED, MAJORITY_AGREE). The first v2 instance `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` still holds the task-cycle evidence, but it rejects `attest_price_for` because that runner delivers the `callback: Address` argument as a plain int; the callback path is fixed and proven on the current address. The frontend default and the interaction instructions below target v2. The v1 contract remains at `0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`.
+> v2 is deployed on Studionet at `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`, FINALIZED, MAJORITY_AGREE). **Use this address for every call.** The first v2 instance `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` is kept only as the record of the 2026-11-23 task cycle: its deployed bytecode predates the fix, so `attest_price_for` there still fails with `TypeError: address expected`. The frontend default and the interaction instructions below target the current address. The v1 contract remains at `0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`.
 
 - **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
 - **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.

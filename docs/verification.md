@@ -143,6 +143,8 @@ Observations (3 local samples; the on-chain reads and their results are recorded
 
 Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (first v2 instance), deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
 
+**Use `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` for any new call.** `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` is kept only as the record of the 2026-11-23 task cycle below; its deployed bytecode predates the callback fix, so `attest_price_for` there still fails with `TypeError: address expected`.
+
 | Step | Transaction |
 |------|-------------|
 | deploy | `0xe53668c2d9b0aaccd9f6a58d9acfe9a18112a811a391820b0a9c28c5dbaaaef2` |

@@ -20,7 +20,7 @@ compared against a recorded starting point.
 - Deploy tx: `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
 - Deployer, and the task creator to use for dispute tests: `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`
 - Deployed 2026-11-24 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
-- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, still holds the task-cycle evidence below, but its `attest_price_for` cannot deliver a callback: that runner hands the `callback: Address` argument over as a plain int and `gl.get_contract_at` raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
+- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, is kept only as the record of the task-cycle evidence below. **Do not call it: use `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`.** Its deployed bytecode predates the callback fix, so `attest_price_for` there still raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
 - No `Depends` change: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
 
 On-chain run on 2026-11-23 on the first instance (all FINALIZED):
