@@ -16,13 +16,14 @@ compared against a recorded starting point.
 
 ## Deployed v2 contract
 
-- GenLayer Studio address: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`
-- Deploy tx: `0xe53668c2d9b0aaccd9f6a58d9acfe9a18112a811a391820b0a9c28c5dbaaaef2` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
+- GenLayer Studio address: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`
+- Deploy tx: `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
 - Deployer, and the task creator to use for dispute tests: `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`
-- Deployed 2026-11-23 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
-- No contract source change was needed: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
+- Deployed 2026-11-24 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
+- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, still holds the task-cycle evidence below, but its `attest_price_for` cannot deliver a callback: that runner hands the `callback: Address` argument over as a plain int and `gl.get_contract_at` raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
+- No `Depends` change: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
 
-On-chain run on 2026-11-23 (all FINALIZED):
+On-chain run on 2026-11-23 on the first instance (all FINALIZED):
 
 | Step | Transaction |
 |------|-------------|
@@ -32,6 +33,15 @@ On-chain run on 2026-11-23 (all FINALIZED):
 | `dispute` | `0xb5ce82cae4ce1a654eaf766c05e92703aff5ce04ba5d7cc4a2248dcf5154b7e4` |
 
 `evaluate` accepted the answer (`live_price` 1786.65, `difference_bps` 28.82, 3 sources, bybit dropped `http_403`). The 1 GEN dispute left the verdict unchanged and the bond was forfeited; the re-evaluation ran at exactly 2 sources (bybit `http_403`, okx `http_429`) and still accepted. `get_reputation("demo-agent")` returned 1.
+
+Cross-contract attestation on the current instance (2026-11-24, all FINALIZED):
+
+| Step | Transaction |
+|------|-------------|
+| `attest_price` | `0xcac0cdebd5cbe0504a3dd0fa5f4217f797e6dab6377eb225172e27abbd116ad8` (on the first instance) |
+| `attest_price_for` | `0xe125db01b55319ae6283dd7aaed76e500370518ad50c705f4e8b48b487d53a0b` |
+
+`attest_price` returned `accepted` true (claimed 1786.7 against a reference of 1770.52, 3 sources, bybit `http_403`). `attest_price_for` returned SUCCESS and emitted one internal message to the callback contract `AttestationSink` at `0xcEE6DBAef43a63B75C5c669eec70DEfeF0F790EF` with `on: finalized`; `get_last` on the sink then returned `escrow_id` `escrow-1` and the attestation payload (`accepted` false, `reference_price` 1701.23, `sources_count` 3, bybit `http_403`).
 
 ## Relayer
 

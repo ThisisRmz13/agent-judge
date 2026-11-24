@@ -839,6 +839,21 @@ def test_attest_price_for_emits_a_rejection_for_a_bad_claim():
     assert json.loads(_FakeRuntime.messages[0]["attestation"])["accepted"] is False
 
 
+def test_attest_price_for_accepts_a_callback_that_arrives_as_an_int():
+    # The runner hands an address-typed argument over as a plain int; the
+    # emitted message must still target the same address.
+    set_quote(AGREEING)
+    contract = new_contract()
+    reset_messages()
+
+    callback = int("cee6dbaef43a63b75c5c669eec70defef0f790ef", 16)
+    contract.attest_price_for("ETH/USDC", "1906.94", 100, callback, "escrow-9")
+
+    assert _FakeRuntime.messages[0]["to"] == _Address(
+        "0xcee6dbaef43a63b75c5c669eec70defef0f790ef"
+    )
+
+
 # --- Consensus (run_nondet_unsafe) -------------------------------------------
 #
 # The fake runtime reads the relayer twice per consensus round: once for the

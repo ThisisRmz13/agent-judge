@@ -538,6 +538,10 @@ class AgentJudge(gl.Contract):
         callback.receive_attestation(escrow_id, attestation_json).
         """
         result = self._attestation(pair, claimed_value, int(tolerance_bps))
+        if not isinstance(callback, Address):
+            # An address-typed argument arrives as a plain int in this runner,
+            # and get_contract_at only accepts Address.
+            callback = Address("0x" + format(int(str(callback), 0), "040x"))
         gl.get_contract_at(callback).emit(on="finalized").receive_attestation(
             escrow_id, result
         )

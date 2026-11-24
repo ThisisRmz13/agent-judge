@@ -17,7 +17,7 @@
 
 ### Test suites
 
-- **Contract test suite (Python)**: **65 passed** (`python -m pytest -q`, local run 2026-11-22)
+- **Contract test suite (Python)**: **66 passed** (`python -m pytest -q`, local run 2026-11-24)
   - Includes the 3 proof tests added in Step 5d:
     1. `test_public_method_signatures_are_exact`: asserts bound and unbound method signatures (`evaluate(self, task_id)`, `dispute(self, task_id)`, `create_task(self, prompt, reference_value, tolerance_bps, pair)`, and `attest_price(self, pair, claimed_value, tolerance_bps)`).
     2. `test_get_task_returns_parsed_verdict_with_bond_fields`: asserts that after evaluation, `get_task` returns `verdict` parsed as a dict object (not double JSON string), and both `bond` (int) and `last_dispute_time` (int) are present.
@@ -33,4 +33,4 @@
 ### On-chain verification note
 
 > [!IMPORTANT]
-> **One task cycle is verified on-chain** (Studionet, 2026-11-23: deploy, create_task, submit_answer, evaluate, dispute — see `docs/verification.md`, "On-chain evidence"). The tests above still ran locally against fake/mock runtimes, unit tests, and Node test runners.
+> **One task cycle and the cross-contract attestation are verified on-chain** (Studionet: deploy, create_task, submit_answer, evaluate, dispute on 2026-11-23; `attest_price` and `attest_price_for` delivering into a callback contract on 2026-11-24 — see `docs/verification.md`, "On-chain evidence"). The tests above still ran locally against fake/mock runtimes, unit tests, and Node test runners.

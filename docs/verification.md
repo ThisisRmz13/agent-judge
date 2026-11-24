@@ -104,7 +104,7 @@ The only recorded Actions run for this implementation is `b9f9634` (below). The 
 Current local verification (2026-11-22; relayer re-run 2026-11-23):
 
 ```text
-python -m pytest -q                        → 65 passed  (behavior 45, quote agreement 10, static 10)
+python -m pytest -q                        → 66 passed  (behavior 46, quote agreement 10, static 10)
 npm test (relayer)                         → 50 passed
 node --test test/format.test.js (frontend) → 8 passed
 ```
@@ -139,9 +139,9 @@ Observations (3 local samples; the on-chain reads and their results are recorded
 - Kraken `age_ms` was 0 in all calls: the adapter uses fetch time as the timestamp (`relayer/providers.js`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
 - These 3 samples say nothing about long-run availability.
 
-## On-chain evidence (Studionet, 2026-11-23)
+## On-chain evidence (Studionet, 2026-11-23 and 2026-11-24)
 
-Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
+Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (first v2 instance), deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
 
 | Step | Transaction |
 |------|-------------|
@@ -158,8 +158,23 @@ Task: `pair=ETHUSDC`, `reference_value=1781.20`, `tolerance_bps=100`, answer `17
 - The dispute re-evaluation ran with `sources_count` 2 (bybit `http_403`, okx `http_429`), `spread_bps` 0.84, and still accepted. That exercises the minimum-source boundary on chain.
 - `get_reputation("demo-agent")` returned 1: reputation was credited on the first acceptance and not credited again by the re-evaluation.
 - Bybit `http_403` and OKX `http_429` were therefore observed from validator egress, not only from local probes.
-- Not exercised on chain: `attest_price`, `attest_price_for` (needs a callback contract), and the 300 s clock-skew path (no quote was dropped for staleness or clock skew).
+- Not exercised on this instance: `attest_price` and `attest_price_for` (see the next section), and the 300 s clock-skew path (no quote was dropped for staleness or clock skew).
+
+### Cross-contract attestation (2026-11-24)
+
+The first instance could not deliver a callback: the runner hands an `Address`-typed argument over as a plain int, so `gl.get_contract_at(callback)` raised `TypeError: address expected`. The transaction `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65` is FINALIZED / ERROR and all five validators agreed on the same traceback. The fix converts the value to `Address` before the emit (`contracts/agent_judge.py`, `attest_price_for`).
+
+Current instance `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`), callback contract `AttestationSink` at `0xcEE6DBAef43a63B75C5c669eec70DEfeF0F790EF`:
+
+| Step | Transaction |
+|------|-------------|
+| `attest_price` | `0xcac0cdebd5cbe0504a3dd0fa5f4217f797e6dab6377eb225172e27abbd116ad8` (first instance) |
+| `attest_price_for` | `0xe125db01b55319ae6283dd7aaed76e500370518ad50c705f4e8b48b487d53a0b` |
+
+- `attest_price` returned `accepted` true: claimed 1786.7, reference 1770.52, `difference_bps` 91.39, 3 sources, bybit `http_403`, spread 17.17 bps.
+- `attest_price_for` is FINALIZED / SUCCESS and emitted one internal message to the callback with `on: finalized`.
+- `get_last` on the sink then returned `escrow_id` `escrow-1` and the attestation payload: `accepted` false (the claim 1786.7 was 502 bps from the live 1701.23), `sources_count` 3, bybit `http_403`, spread 15.69 bps. The cross-contract path is therefore proven end to end; the rejected verdict is the correct answer for that stale claim, not a failure.
 
 ## Notes for the steward
 
-The code-level and documentation items listed above were updated for v2. Deployment and one task cycle are now verified on chain (see "On-chain evidence" above); the cross-contract attestation methods and the clock-skew path are not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 65 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
+The code-level and documentation items listed above were updated for v2. Deployment, one task cycle and the cross-contract attestation are now verified on chain (see "On-chain evidence" above); the clock-skew path is not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 66 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
