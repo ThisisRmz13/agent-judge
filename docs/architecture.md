@@ -33,7 +33,7 @@ After consensus returns, the contract deterministically compares the submitted a
 
 ## Kraken adapter
 
-The Worker calls the public Kraken, Bybit, OKX and Bitstamp ticker endpoints; none of them needs an API key or a secret binding. `PROVIDER_ORDER` (`relayer/providers.js:55`) lists four sources, but Bitstamp is only appended by `providerDefinitions` when `ENABLE_BITSTAMP === "1"` (`relayer/providers.js:211`); without the flag the active set is Kraken, Bybit and OKX. Kraken is not the only source.
+The Worker calls the public Kraken, Bybit, OKX and Bitstamp ticker endpoints; none of them needs an API key or a secret binding. `PROVIDER_ORDER` (`relayer/providers.js:56`) lists all four and is what `mockQuote` and `/health` report, but Bitstamp is added to the live fetch list by `providerDefinitions` only when `ENABLE_BITSTAMP === "1"` (`relayer/providers.js:213`). The repo's `relayer/wrangler.toml` sets that flag, so the deployed Worker fetches all four; without it the live set is Kraken, Bybit and OKX. Kraken is not the only source.
 
 For a requested pair such as `ETHUSDC`, the adapter normalizes it and requests that pair directly. The response keeps the requested pair as the contract-facing identifier and labels the source `kraken`.
 

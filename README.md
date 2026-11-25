@@ -10,7 +10,7 @@ A GenLayer Intelligent Contract that evaluates agent answers against an external
 - **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
 - **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.
 - **Payable disputes with GEN bond**: Calling `dispute` requires a minimum GEN bond (`min_dispute_bond`), enforces a cooldown window between attempts (`dispute_cooldown_seconds`), and caps attempts per task (`max_disputes_per_task`).
-- **Multi-source quote validation**: Relayer queries four exchanges — Kraken, Bybit and OKX active, plus Bitstamp enabled by `ENABLE_BITSTAMP="1"` — returning median and spread. Contract enforces per-source clock freshness and spread limits.
+- **Multi-source quote validation**: Relayer queries four exchanges — Kraken, Bybit, OKX and Bitstamp (`ENABLE_BITSTAMP="1"` in `relayer/wrangler.toml`; without the flag the active set is Kraken, Bybit and OKX) — returning median and spread. Contract enforces per-source clock freshness and spread limits.
 - **Cross-contract price attestation**: Added `attest_price` and `attest_price_for` for asynchronous callbacks into external contracts such as ProofCourt.
 
 ## Relayer
@@ -20,8 +20,9 @@ as `agent-judge-v2` so the live v1 Worker named `agent-judge` is never
 overwritten):
 
 - `GET /health` reports the mode, the minimum source count and the provider order.
-  The active sources are Kraken, Bybit and OKX; Bitstamp is added when
-  `ENABLE_BITSTAMP="1"` is set in `relayer/wrangler.toml`. Every drop keeps its
+  The active sources are Kraken, Bybit, OKX and Bitstamp; Bitstamp is enabled by
+  `ENABLE_BITSTAMP="1"` in `relayer/wrangler.toml`, and without that flag the set
+  falls back to Kraken, Bybit and OKX. Every drop keeps its
   reason in `dropped_sources`.
 - Caching is best effort only: the in-isolate Map is not visible on
   `*.workers.dev`, so two calls can both hit the exchanges. Provider `timestamp`
