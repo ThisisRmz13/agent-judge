@@ -100,10 +100,10 @@ AgentJudge("<worker-url>")   # the deployed agent-judge-v2 Worker URL
 Then exercise:
 
 ```text
-create_task(prompt, reference_value, tolerance_bps)
+create_task(prompt, reference_value, tolerance_bps, pair)
 submit_answer(task_id, answer_value, agent_label)
-evaluate(task_id, pair)
-dispute(task_id, pair)   # payable: send at least min_dispute_bond
+evaluate(task_id)
+dispute(task_id)   # payable: send at least min_dispute_bond
 get_task(task_id)
 get_reputation(agent_label)
 ```
@@ -114,6 +114,14 @@ the same task must wait out `dispute_cooldown_seconds` (60 by default), and a
 task accepts at most `max_disputes_per_task` disputes (3 by default). A dispute
 that flips the verdict refunds the bond; a dispute that does not is forfeited to
 the contract.
+
+**Clock skew is not measured.** A quote whose timestamp is more than
+`CLOCK_SKEW_MS` (300,000 ms) ahead of the node clock is dropped as
+`timestamp_in_future`. 300 s comes from `af5adcb`; the actual GenVM lag has not
+been measured and the value has not been validated on-chain.
+`docs/fix_status_report.md` records `CLOCK_SKEW_MS = 5_000` (5 s), which was only
+the previous value of this constant; that discrepancy is unresolved, and no quote
+has been dropped for clock skew yet.
 
 Do not claim a successful live verdict until the Studio integration flow has actually been executed against the deployed relayer.
 
