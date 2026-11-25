@@ -61,8 +61,9 @@ class AgentJudge(gl.Contract):
 
     # The relayer's self-reported age cannot be trusted on its own: the quote
     # timestamp is also measured against this node's clock.
-    # CLOCK_SKEW_MS = 300_000 (5 minutes) comes from af5adcb (observed studionet
-    # GenVM lag, not measured). NOTE: docs/fix_status_report.md records 5_000
+    # CLOCK_SKEW_MS = 300_000 (5 minutes) comes from af5adcb. The actual GenVM
+    # lag has not been measured and this value has not been validated on-chain.
+    # NOTE: docs/fix_status_report.md records 5_000
     # (5 s); that discrepancy is unresolved. Quotes more than CLOCK_SKEW_MS in
     # the future are dropped as "timestamp_in_future". Staleness is enforced by
     # MAX_QUOTE_AGE_MS via effective_age_ms.
