@@ -160,6 +160,21 @@ test('mock mode produces one entry per active provider', () => {
   assert.equal(payload.mode, 'mock');
 });
 
+test('MOCK_TIMESTAMP_OFFSET_MS shifts the mock timestamp and defaults to 0', () => {
+  const base = mockQuote({ pair: 'ETH/USDC', now: () => NOW });
+  assert.equal(base.providers[0].timestamp, new Date(NOW).toISOString());
+  assert.equal(base.providers[0].age_ms, 0);
+
+  const shifted = mockQuote({
+    pair: 'ETH/USDC',
+    now: () => NOW,
+    env: { MOCK_TIMESTAMP_OFFSET_MS: '300000' },
+  });
+  assert.equal(shifted.providers[0].timestamp, new Date(NOW + 300000).toISOString());
+  // age_ms stays 0: the contract must judge the timestamp on its own clock.
+  assert.equal(shifted.providers[0].age_ms, 0);
+});
+
 // --- pair parsing -------------------------------------------------------------
 
 test('pair parsing separates base from quote', () => {

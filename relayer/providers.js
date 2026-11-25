@@ -451,6 +451,13 @@ export async function liveQuote(options = {}) {
   });
 }
 
+// MOCK_TIMESTAMP_OFFSET_MS shifts the mock quote timestamp only; age_ms stays 0,
+// so the contract's own clock check is what gets exercised. Default 0.
+function mockTimestampOffsetMs(env) {
+  const value = Number(env ? env.MOCK_TIMESTAMP_OFFSET_MS : 0);
+  return Number.isFinite(value) ? value : 0;
+}
+
 export function mockQuote(options = {}) {
   const {
     pair = 'ETH/USDC',
@@ -461,7 +468,7 @@ export function mockQuote(options = {}) {
   } = options;
   const mockPriceX1E6 = options.mockPriceX1E6 || settings(env).mockPriceX1E6;
 
-  const timestamp = new Date(now()).toISOString();
+  const timestamp = new Date(now() + mockTimestampOffsetMs(env)).toISOString();
   const quotes = PROVIDER_ORDER.map((name) => ({
     name: name,
     price_x1e6: mockPriceX1E6,
