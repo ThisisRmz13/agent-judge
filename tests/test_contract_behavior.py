@@ -747,6 +747,12 @@ def test_create_task_rejects_empty_or_invalid_pair():
         assert str(exc) == "pair is required"
 
 
+def test_create_task_rejects_a_missing_pair():
+    contract = new_contract()
+    with pytest.raises(_FakeRuntime.vm.UserError, match="pair is required"):
+        contract.create_task("ETH price", "1906.94", 100, None)
+
+
 def test_attest_price_accepts_a_claim_within_tolerance():
     set_quote(AGREEING)
     contract = new_contract()

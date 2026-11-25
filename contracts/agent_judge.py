@@ -116,6 +116,9 @@ class AgentJudge(gl.Contract):
         self.forfeited_bonds = u256(0)
 
     def _normalize_pair(self, pair: str) -> str:
+        if pair is None:
+            # A missing pair must not become the literal pair "NONE".
+            return ""
         normalized = ""
         for character in str(pair).upper():
             if ("A" <= character <= "Z") or ("0" <= character <= "9"):
