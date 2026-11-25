@@ -1,0 +1,13 @@
+# Mock relayer for the instance-B on-chain tests.
+#
+# Deliberately a separate Worker: `agent-judge-v2` must never run in mock mode,
+# because its on-chain evidence is live-price evidence. Remove this Worker with
+# `wrangler delete -c wrangler.mock.toml` after the B tests.
+
+name = "agent-judge-mock"
+main = "worker.js"
+compatibility_date = "2026-08-25"
+
+[vars]
+QUOTE_MODE = "mock"
+ENABLE_BITSTAMP = "1"

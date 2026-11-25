@@ -210,11 +210,8 @@ class _FakeRuntime:
     messages = []
 
     @staticmethod
-    def ContractAt(address):
-        return _TransferProxy(address)
-
-    @staticmethod
     def get_contract_at(address):
+        # Must match the real runner: only get_contract_at exists, no ContractAt.
         return _TransferProxy(address)
 
 
@@ -228,7 +225,6 @@ def load_contract():
     fake.u32 = int
     fake.u64 = int
     fake.u256 = int
-    fake.ContractAt = _FakeRuntime.ContractAt
 
     sys.modules["genlayer"] = fake
 

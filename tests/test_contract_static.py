@@ -49,7 +49,10 @@ def test_dispute_is_authorized_bonded_and_limited():
     assert 'dispute bond is below the minimum' in src
     assert 'dispute cooldown has not elapsed' in src
     assert 'dispute limit reached' in src
-    assert 'emit_transfer' in src
+    # The refund must use the real runner API: get_contract_at(addr).emit_transfer(value=...),
+    # which is what the pinned py-lib-genlayer-std exposes. gl.ContractAt does not exist.
+    assert 'gl.get_contract_at(gl.message.sender_address).emit_transfer(value=bond)' in src
+    assert 'gl.ContractAt' not in src
 
 
 def test_reputation_reconciles_after_verdict_change():

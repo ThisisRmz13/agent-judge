@@ -485,7 +485,7 @@ class AgentJudge(gl.Contract):
             # The dispute changed the verdict: the bond is returned to the sender.
             self.dispute_bonds[task_id] = self.dispute_bonds.get(task_id, u256(0)) - bond
             if bond > u256(0):
-                gl.ContractAt(gl.message.sender_address).emit_transfer(value=bond)
+                gl.get_contract_at(gl.message.sender_address).emit_transfer(value=bond)
         else:
             # The dispute did not change the verdict: the bond stays in the
             # contract's own balance and is accounted for as forfeited. v2 does
