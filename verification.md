@@ -17,13 +17,13 @@
 
 ### Test suites
 
-- **Contract test suite (Python)**: **66 passed** (`python -m pytest -q`, local run 2026-11-24)
+- **Contract test suite (Python)**: **68 passed** (`python -m pytest -q`, local run 2026-11-26)
   - Includes the 3 proof tests added in Step 5d:
     1. `test_public_method_signatures_are_exact`: asserts bound and unbound method signatures (`evaluate(self, task_id)`, `dispute(self, task_id)`, `create_task(self, prompt, reference_value, tolerance_bps, pair)`, and `attest_price(self, pair, claimed_value, tolerance_bps)`).
     2. `test_get_task_returns_parsed_verdict_with_bond_fields`: asserts that after evaluation, `get_task` returns `verdict` parsed as a dict object (not double JSON string), and both `bond` (int) and `last_dispute_time` (int) are present.
     3. `test_relayer_pair_mismatch_is_rejected`: asserts that when the relayer returns a mismatched trading pair, `evaluate` raises `UserError("relayer returned a different trading pair")`.
-- **Relayer test suite (Node)**: **50 passed** (`npm test` in `relayer/`, local run 2026-11-23)
-  - Tests multi-provider ordering, native ETH/USDC pairs on Kraken, Bybit, OKX, 429 backoff retries, and error handling.
+- **Relayer test suite (Node)**: **51 passed** (`npm test` in `relayer/`, local run 2026-11-26)
+  - Tests multi-provider ordering, native ETH/USDC pairs on Kraken, Bybit, OKX and Bitstamp, 429 backoff retries, and error handling.
 - **Frontend test suite (Node)**: **8 passed** (`node --test test/format.test.js` in `frontend/`)
   - Tests formatting, unit conversions, big integer safety, and status parsing.
 - **Frontend production build**: **green** (`npm run build` in `frontend/`, output in `frontend/dist/`)
@@ -34,3 +34,5 @@
 
 > [!IMPORTANT]
 > **One task cycle and the cross-contract attestation are verified on-chain** (Studionet: deploy, create_task, submit_answer, evaluate, dispute on 2026-11-23; `attest_price` and `attest_price_for` delivering into a callback contract on 2026-11-24 — see `docs/verification.md`, "On-chain evidence"). The tests above still ran locally against fake/mock runtimes, unit tests, and Node test runners.
+>
+> **Instances A and B are pre-fix evidence (2026-11-25).** Both were deployed before `e562fef`, whose refund leg used `gl.ContractAt`. The dispute flip on instance B reached the refund branch and failed with `AttributeError: module 'genlayer.gl' has no attribute 'ContractAt'` (tx `0x41a8ee43b7923ba8c62bc61cb4b0dc40538e790e10bc84ab4fe59c1cd6d39b84`), so no on-chain refund is proven. The refund path is only proven when instance C (deployed after `e562fef`) runs it; until then, treat every A/B result that touches the refund or the pre-fix call shape as pre-fix.

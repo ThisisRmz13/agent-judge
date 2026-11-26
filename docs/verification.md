@@ -4,17 +4,17 @@ This document records the evidence for the fixes applied in response to the "Act
 
 ## Summary of changes
 
-1. Replaced the placeholder quote path in the relayer with a live Kraken adapter.
+1. Replaced the placeholder quote path in the relayer with a live multi-source adapter (Kraken, Bybit, OKX, Bitstamp).
 2. Added requested-pair validation and quote freshness validation in the contract/relayer flow: `_quote_timestamp_verdict` judges each provider on the node's clock inside `_fetch_snapshot`, and `_reference_from_snapshot` recomputes the reference, outliers and spread from the agreed snapshot after consensus. There is no second timing check after consensus.
 3. Restricted dispute initiation to the original task creator and prevented repeated disputes.
 4. Corrected reputation transitions when a verdict changes, including reversal of a prior reputation credit.
 5. Added behavioral and static tests covering live-source failures, pair mismatches, stale quotes, future timestamps, reference mismatches, authorization, repeated disputes, reputation transitions, validator movement, tampered-consensus scenarios, and the live adapter configuration.
 
-## 1. Live Kraken adapter
+## 1. Live multi-source adapter (Kraken, Bybit, OKX, Bitstamp)
 
 **Files:** `contracts/agent_judge.py`, `relayer/server.js`, `relayer/worker.js`
 
-The relayer uses Kraken `GET https://api.kraken.com/0/public/Ticker?pair={pair}` in live mode, which requires no API key. It normalizes the requested pair, rejects a non-empty Kraken `error` array, reads the last trade price from `result[<pair>].c[0]`, and takes the upstream timestamp from the HTTP `Date` header because the ticker payload carries no timestamp of its own. It computes `age_ms = max(0, now - timestamp_ms)`, rejects stale upstream data above `MAX_QUOTE_AGE_MS` (60,000 ms), and returns a normalized payload containing `pair`, `price_x1e6`, `timestamp_ms`, `age_ms`, `fresh: true`, and `source: "kraken"` plus the echoed `reference`.
+The relayer queries the public Kraken, Bybit, OKX and Bitstamp ticker endpoints in live mode; none of them requires an API key or a secret binding. The Kraken leg normalizes the requested pair, rejects a non-empty Kraken `error` array, reads the last trade price from `result[<pair>].c[0]`, and takes the upstream timestamp from the HTTP `Date` header because the ticker payload carries no timestamp of its own. Every provider is normalized to `pair`, `price_x1e6`, `timestamp_ms` (ISO), `age_ms` and the source name plus the echoed `reference`; the relayer computes `age_ms = max(0, now - timestamp_ms)` and rejects stale upstream data above `MAX_QUOTE_AGE_MS` (60,000 ms). Bitstamp joins the live fetch list only when `ENABLE_BITSTAMP === "1"` (`relayer/wrangler.toml` sets it); without the flag the active set is Kraken, Bybit and OKX.
 
 The contract validates that the returned pair matches the requested pair after normalization, drops any provider the relayer flags with `fresh: false`, and judges every remaining provider timestamp and `age_ms` on its own clock in `_quote_timestamp_verdict`. It does not enforce a source name and does not enforce the task's `reference_value`: the snapshot carries no source or reference field, and the difference between the live price and the reference is only reported in the verdict as `reference_difference_bps`. Validator agreement uses `gl.vm.run_nondet_unsafe` and requires the same normalized pair, medians within `consensus_tolerance_bps` (default 50, range 1–500), and the same accepted/rejected outcome.
 
@@ -104,8 +104,8 @@ The only recorded Actions run for this implementation is `b9f9634` (below). The 
 Current local verification (2026-11-22; relayer re-run 2026-11-23):
 
 ```text
-python -m pytest -q                        → 66 passed  (behavior 46, quote agreement 10, static 10)
-npm test (relayer)                         → 50 passed
+python -m pytest -q                        → 68 passed  (behavior 48, quote agreement 10, static 10)
+npm test (relayer)                         → 51 passed
 node --test test/format.test.js (frontend) → 8 passed
 ```
 
@@ -143,7 +143,7 @@ Observations (3 local samples; the on-chain reads and their results are recorded
 
 Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (first v2 instance), deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
 
-**Use `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` for any new call.** `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` is kept only as the record of the 2026-11-23 task cycle below; its deployed bytecode predates the callback fix, so `attest_price_for` there still fails with `TypeError: address expected`.
+**Current instance for the live-relayer cycle is A, `0x67f541b26964f4c59c011bF1A582dd174015Cb00`** (the 2026-11-25 live-relayer test). A and B are pre-fix for the refund leg (see "Pre-fix instances A and B" below); the final instance C replaces them after `e562fef`. The earlier instances are kept as historical records only: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (2026-11-24) and `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (2026-11-23, whose deployed bytecode predates the callback fix, so `attest_price_for` there still fails with `TypeError: address expected`).
 
 | Step | Transaction |
 |------|-------------|
@@ -166,7 +166,7 @@ Task: `pair=ETHUSDC`, `reference_value=1781.20`, `tolerance_bps=100`, answer `17
 
 The first instance could not deliver a callback: the runner hands an `Address`-typed argument over as a plain int, so `gl.get_contract_at(callback)` raised `TypeError: address expected`. The transaction `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65` is FINALIZED / ERROR and all five validators agreed on the same traceback. The fix converts the value to `Address` before the emit (`contracts/agent_judge.py`, `attest_price_for`).
 
-Current instance `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`), callback contract `AttestationSink` at `0xcEE6DBAef43a63B75C5c669eec70DEfeF0F790EF`:
+The 2026-11-24 instance `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`; superseded, do not call), callback contract `AttestationSink` at `0xcEE6DBAef43a63B75C5c669eec70DEfeF0F790EF`:
 
 | Step | Transaction |
 |------|-------------|
@@ -177,6 +177,10 @@ Current instance `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77
 - `attest_price_for` is FINALIZED / SUCCESS and emitted one internal message to the callback with `on: finalized`.
 - `get_last` on the sink then returned `escrow_id` `escrow-1` and the attestation payload: `accepted` false (the claim 1786.7 was 502 bps from the live 1701.23), `sources_count` 3, bybit `http_403`, spread 15.69 bps. The cross-contract path is therefore proven end to end; the rejected verdict is the correct answer for that stale claim, not a failure.
 
+### Pre-fix instances A and B (2026-11-25)
+
+Instances A (`0x67f541b26964f4c59c011bF1A582dd174015Cb00`, live relayer) and B (`0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e`, mock relayer) were deployed before `e562fef`, so they are **pre-fix** for the refund leg. A proved the forfeit path and the negative paths; B proved the dispute flip, but the refund branch then raised `AttributeError: module 'genlayer.gl' has no attribute 'ContractAt'` (tx `0x41a8ee43b7923ba8c62bc61cb4b0dc40538e790e10bc84ab4fe59c1cd6d39b84`, FINALIZED / ERROR, 4/4 agreeing validators, 3 rotations). No on-chain refund is proven by A or B; a rejected dispute there consumed nothing and kept no bond. Instance C, deployed after the fix with the same constructor values, carries the final refund/forfeit evidence, and this section is updated with its address and tx table after that run.
+
 ## Notes for the steward
 
-The code-level and documentation items listed above were updated for v2. Deployment, one task cycle and the cross-contract attestation are now verified on chain (see "On-chain evidence" above); the clock-skew path is not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 66 Python tests, 50 relayer tests (re-run 2026-11-23) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
+The code-level and documentation items listed above were updated for v2. Deployment, one task cycle and the cross-contract attestation are now verified on chain (see "On-chain evidence" above); the clock-skew path is not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 68 Python tests, 51 relayer tests (re-run 2026-11-26) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.

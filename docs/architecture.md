@@ -31,7 +31,7 @@ Provider names are deduplicated inside `_fetch_snapshot` after `strip().lower()`
 
 After consensus returns, the contract deterministically compares the submitted answer with the agreed live price using the task's `tolerance_bps`.
 
-## Kraken adapter
+## Exchange adapters (Kraken, Bybit, OKX, Bitstamp)
 
 The Worker calls the public Kraken, Bybit, OKX and Bitstamp ticker endpoints; none of them needs an API key or a secret binding. `PROVIDER_ORDER` (`relayer/providers.js:56`) lists all four and is what `mockQuote` and `/health` report, but Bitstamp is added to the live fetch list by `providerDefinitions` only when `ENABLE_BITSTAMP === "1"` (`relayer/providers.js:213`). The repo's `relayer/wrangler.toml` sets that flag, so the deployed Worker fetches all four; without it the live set is Kraken, Bybit and OKX. Kraken is not the only source.
 

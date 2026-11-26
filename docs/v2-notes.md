@@ -16,11 +16,13 @@ compared against a recorded starting point.
 
 ## Deployed v2 contract
 
-- GenLayer Studio address: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`
-- Deploy tx: `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
+- Superseded 2026-11-24 instance: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (do not call; kept as the record of the attestation evidence below).
+- Pre-fix instances deployed before `e562fef` (their refund leg calls `gl.ContractAt`, which the pinned runner does not have): A `0x67f541b26964f4c59c011bF1A582dd174015Cb00` (live relayer) and B `0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e` (mock relayer). Their evidence is labelled pre-fix; no on-chain refund is proven by them.
+- Instance C (deployed after `e562fef`, same constructor values) is the final on-chain evidence; its address and tx table are added here after that run.
+- Deploy tx of `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`: `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
 - Deployer, and the task creator to use for dispute tests: `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`
 - Deployed 2026-11-24 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
-- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, is kept only as the record of the task-cycle evidence below. **Do not call it: use `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`.** Its deployed bytecode predates the callback fix, so `attest_price_for` there still raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
+- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, is kept only as the record of the task-cycle evidence below. **Do not call it.** Its deployed bytecode predates the callback fix, so `attest_price_for` there still raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
 - No `Depends` change: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
 
 On-chain run on 2026-11-23 on the first instance (all FINALIZED):
@@ -236,6 +238,13 @@ The cross-contract escrow flow has no on-chain evidence yet: `attest_price_for` 
    - `genvm-linter` reports a newer runner hash (`1zr6nqk597d97kg0dyxg0shhrykx5v02zjgnyrajapy4wlqvfvwh`).
    - GenLayer announced that GenVM v0.3 is deprecated/removed in studio-next in favor of v0.4.
    - The contract uses no special methods (`__receive__`) or `salt_nonce`, so migration is anticipated to be minimal, but it is unmigrated and untested on v0.4.
+3. **The refund is an asynchronous message, not an atomic transfer**:
+   - `dispute` first updates the state (`dispute_bonds -= bond`) and then calls `gl.get_contract_at(...).emit_transfer(value=bond, on="finalized")`.
+   - If that message fails, the main transaction does not roll back: the tracked bond is already zeroed, but the wei stays in the contract's balance and is no longer tracked. It is stuck, not double-spent.
+   - This ordering predates `e562fef`; that commit only replaced the non-existent `gl.ContractAt` with the real `gl.get_contract_at`.
+4. **Forfeited bonds stay in the contract**: a failed dispute adds the bond to `forfeited_bonds` and v2 never forwards it anywhere. The contract balance is not reduced by a forfeit.
+5. **The same wei appears in two fields after a forfeit**: `get_task(task_id).bond` keeps the bond recorded for that task and `get_forfeited_bonds()` counts it globally. They are different views (per-task record vs cumulative forfeited total), not two separate balances.
+6. **The live Worker's version-to-commit mapping is inferred, not proven**: wrangler stores no git SHA. Version `4fc69287` (2026-11-23T13:32:30Z) matches the relayer tree of `01c6711` (four sources, no `MOCK_TIMESTAMP_OFFSET_MS`); `/health` confirms `mode: live` and the four provider names only.
 
 ### Suggested Future Hardening (No Logic Change in v2)
 
