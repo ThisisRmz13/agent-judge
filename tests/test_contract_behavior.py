@@ -581,6 +581,30 @@ def test_successful_dispute_refunds_the_bond():
     assert contract.get_forfeited_bonds() == 0
 
 
+def test_refund_emits_the_exact_bond_through_get_contract_at():
+    """The refund must go through gl.get_contract_at(addr).emit_transfer(value=...).
+
+    The pinned runner has no gl.ContractAt, and the fake runtime mirrors that, so
+    the pre-fix call raises AttributeError here exactly as it did on chain
+    (instance B, tx 0x41a8ee43). A non-round amount proves no wei is lost.
+    """
+    set_quote(AGREEING)
+    contract = new_contract()
+    set_now(NOW)
+    task_id = create_and_answer(contract, "1906.94")
+    contract.evaluate(task_id)
+
+    bond = BOND + 12345
+    set_quote(FLIPPED)
+    set_bond(bond)
+
+    contract.dispute(task_id)
+
+    assert _FakeRuntime.transfers == [{"to": _Address("creator"), "value": bond}]
+    assert json.loads(contract.get_task(task_id))["bond"] == 0
+    assert contract.get_forfeited_bonds() == 0
+
+
 def test_failed_dispute_forfeits_the_bond():
     set_quote(AGREEING)
     contract = new_contract()
