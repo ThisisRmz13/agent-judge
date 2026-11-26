@@ -182,10 +182,13 @@ class _TransferProxy:
     def __init__(self, address):
         self.address = address
 
-    def emit_transfer(self, value=None, on=None):
+    def emit_transfer(self, *, value, on="finalized"):
+        # Mirrors py-lib-genlayer-std: keyword-only value and a positive-value check.
+        if int(value) <= 0:
+            raise ValueError("value must be greater than 0 for emit_transfer")
         _FakeRuntime.transfers.append({"to": self.address, "value": int(value)})
 
-    def emit(self, value=None, on=None):
+    def emit(self, *, value=0, on="finalized"):
         return _EmitCall(self.address, {"value": value, "on": on})
 
 
