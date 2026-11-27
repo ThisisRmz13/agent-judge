@@ -49,9 +49,13 @@ def test_dispute_is_authorized_bonded_and_limited():
     assert 'dispute bond is below the minimum' in src
     assert 'dispute cooldown has not elapsed' in src
     assert 'dispute limit reached' in src
-    # The refund must use the real runner API: get_contract_at(addr).emit_transfer(value=...),
-    # which is what the pinned py-lib-genlayer-std exposes. gl.ContractAt does not exist.
-    assert 'gl.get_contract_at(gl.message.sender_address).emit_transfer(value=bond)' in src
+    # The creator is an EOA, so the refund must be an external (EVM) message:
+    # @gl.evm.contract_interface + emit_transfer(value=...). An internal message
+    # (gl.get_contract_at / gl.ContractAt) only reaches another Intelligent
+    # Contract and left the bond stuck on instance C.
+    assert '@gl.evm.contract_interface' in src
+    assert '_Recipient(gl.message.sender_address).emit_transfer(value=bond)' in src
+    assert 'gl.get_contract_at(gl.message.sender_address)' not in src
     assert 'gl.ContractAt' not in src
 
 

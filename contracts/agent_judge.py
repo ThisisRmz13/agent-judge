@@ -56,6 +56,17 @@ def _iso_timestamp_ms(value) -> int:
         return 0
 
 
+@gl.evm.contract_interface
+class _Recipient:
+    """Address-only handle whose emit_transfer sends an external EVM message."""
+
+    class View:
+        pass
+
+    class Write:
+        pass
+
+
 class AgentJudge(gl.Contract):
     """Trust-minimized judge for agent answers against relayed market data."""
 
@@ -483,9 +494,11 @@ class AgentJudge(gl.Contract):
 
         if new_accepted != old_accepted:
             # The dispute changed the verdict: the bond is returned to the sender.
+            # The sender is an EOA, so this must be an external (EVM) message;
+            # an internal message would only reach another Intelligent Contract.
             self.dispute_bonds[task_id] = self.dispute_bonds.get(task_id, u256(0)) - bond
             if bond > u256(0):
-                gl.get_contract_at(gl.message.sender_address).emit_transfer(value=bond)
+                _Recipient(gl.message.sender_address).emit_transfer(value=bond)
         else:
             # The dispute did not change the verdict: the bond stays in the
             # contract's own balance and is accounted for as forfeited. v2 does

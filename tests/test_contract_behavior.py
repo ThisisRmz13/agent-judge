@@ -192,6 +192,27 @@ class _TransferProxy:
         return _EmitCall(self.address, {"value": value, "on": on})
 
 
+class _EvmTransferProxy:
+    def __init__(self, address):
+        self.address = address
+
+    def emit_transfer(self, **data):
+        # Mirrors genlayer.py.evm: a value-only external send with no `on`.
+        if "on" in data:
+            raise TypeError("emit_transfer() got an unexpected keyword argument 'on'")
+        value = int(data.get("value", 0))
+        if value <= 0:
+            raise ValueError("value must be greater than 0 for emit_transfer")
+        _FakeRuntime.evm_transfers.append({"to": self.address, "value": value})
+
+
+class _EvmNamespace:
+    @staticmethod
+    def contract_interface(declaration):
+        # Mirrors @gl.evm.contract_interface: the decorator returns an address factory.
+        return _EvmTransferProxy
+
+
 class _FakeRuntime:
     class Contract:
         pass
@@ -207,8 +228,11 @@ class _FakeRuntime:
     message = _Message()
     vm = _VM()
     nondet = _Nondet()
+    evm = _EvmNamespace()
 
     transfers = []
+
+    evm_transfers = []
 
     messages = []
 
@@ -318,6 +342,7 @@ def iso_at(ms):
 def set_bond(value):
     _FakeRuntime.message.value = value
     _FakeRuntime.transfers = []
+    _FakeRuntime.evm_transfers = []
 
 
 def reset_messages():
@@ -564,6 +589,7 @@ def test_dispute_with_too_small_bond_is_rejected():
     assert dispute_error(contract, task_id) == "dispute bond is below the minimum"
     assert contract.get_forfeited_bonds() == 0
     assert _FakeRuntime.transfers == []
+    assert _FakeRuntime.evm_transfers == []
 
 
 def test_successful_dispute_refunds_the_bond():
@@ -579,17 +605,19 @@ def test_successful_dispute_refunds_the_bond():
     contract.dispute(task_id)
 
     assert stored_verdict(contract, task_id)["accepted"] is False
-    assert _FakeRuntime.transfers == [{"to": _Address("creator"), "value": BOND}]
+    assert _FakeRuntime.evm_transfers == [{"to": _Address("creator"), "value": BOND}]
+    assert _FakeRuntime.transfers == []
     assert json.loads(contract.get_task(task_id))["bond"] == 0
     assert contract.get_forfeited_bonds() == 0
 
 
-def test_refund_emits_the_exact_bond_through_get_contract_at():
-    """The refund must go through gl.get_contract_at(addr).emit_transfer(value=...).
+def test_refund_emits_the_exact_bond_as_an_external_evm_message():
+    """The creator is an EOA, so the refund must be an external (EVM) message.
 
-    The pinned runner has no gl.ContractAt, and the fake runtime mirrors that, so
-    the pre-fix call raises AttributeError here exactly as it did on chain
-    (instance B, tx 0x41a8ee43). A non-round amount proves no wei is lost.
+    gl.get_contract_at(addr).emit_transfer builds an internal message, which only
+    reaches another Intelligent Contract. On chain it stayed queued and the bond
+    was never delivered (instance C, tx 0x9424ec5a). The EVM proxy has no `on`
+    keyword and always finalizes. A non-round amount proves no wei is lost.
     """
     set_quote(AGREEING)
     contract = new_contract()
@@ -603,7 +631,8 @@ def test_refund_emits_the_exact_bond_through_get_contract_at():
 
     contract.dispute(task_id)
 
-    assert _FakeRuntime.transfers == [{"to": _Address("creator"), "value": bond}]
+    assert _FakeRuntime.evm_transfers == [{"to": _Address("creator"), "value": bond}]
+    assert _FakeRuntime.transfers == []
     assert json.loads(contract.get_task(task_id))["bond"] == 0
     assert contract.get_forfeited_bonds() == 0
 
@@ -621,6 +650,7 @@ def test_failed_dispute_forfeits_the_bond():
 
     assert stored_verdict(contract, task_id)["accepted"] is True
     assert _FakeRuntime.transfers == []
+    assert _FakeRuntime.evm_transfers == []
     assert json.loads(contract.get_task(task_id))["bond"] == BOND
     assert contract.get_forfeited_bonds() == BOND
 
