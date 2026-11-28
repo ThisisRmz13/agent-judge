@@ -238,8 +238,10 @@ function renderVerdict(verdict, taskData) {
     const rowTask = document.createElement('div');
     rowTask.style.marginTop = '8px';
     rowTask.style.color = '#8b949e';
-    const bondGen = formatWeiToGen(taskData.bondWei !== undefined ? taskData.bondWei : taskData.bond);
-    rowTask.textContent = `Total disputes: ${taskData.disputes || 0} | Bond forfeited on this task: ${bondGen} GEN | Last dispute: ${taskData.last_dispute_time ? new Date(taskData.last_dispute_time * 1000).toLocaleString() : 'none'}`;
+    const bondRaw = taskData.bondWei !== undefined ? taskData.bondWei : taskData.bond;
+    const bondWei = BigInt(bondRaw ?? 0);
+    const bondPart = bondWei > 0n ? ` | Bond forfeited on this task: ${formatWeiToGen(bondWei)} GEN` : '';
+    rowTask.textContent = `Total disputes: ${taskData.disputes || 0}${bondPart} | Last dispute: ${taskData.last_dispute_time ? new Date(taskData.last_dispute_time * 1000).toLocaleString() : 'none'}`;
     details.appendChild(rowTask);
   }
 }
@@ -371,7 +373,7 @@ async function checkDisputeFinality(hash) {
     if (newVerdict && state.preDisputeAccepted !== null) {
       const flipped = newVerdict.accepted !== state.preDisputeAccepted;
       flipMsg = flipped
-        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond will be refunded to your address as an on-chain EVM transfer — verify in Studio or your wallet.`
+        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Refund sent to your address; check your balance in Studio or your wallet.`
         : ` Verdict did NOT flip (remains ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond forfeited to the contract — it is not returned.`;
     }
 
