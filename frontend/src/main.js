@@ -47,10 +47,11 @@ app.innerHTML = `
     </section>
     <section class="card">
       <h2>Dispute verdict</h2>
-      <p class="muted">Dispute an evaluated task by staking the required GEN bond. If the verdict flips, bond is refunded.</p>
+      <p class="muted">Dispute an evaluated task by staking the required GEN bond. If the dispute flips the verdict, the bond is refunded to you. If the verdict does not flip, the bond is forfeited to the contract and is not returned.</p>
       <input id="dispute_task" value="task-0" placeholder="task id to dispute" />
       <input id="dispute_bond" value="1" placeholder="Dispute bond (GEN)" />
       <div id="min_bond_hint" class="muted">Minimum bond: loading...</div>
+      <div id="forfeited_hint" class="muted">Forfeited bonds in contract: loading...</div>
       <button id="dispute_btn">Submit dispute</button>
       <button id="check_dispute_btn" style="display:none;background:#2c3b4d;">Check dispute status</button>
       <div id="dispute_status" class="muted"></div>
@@ -114,6 +115,22 @@ async function write(functionName, args, value = 0n) {
   return client.waitForTransactionReceipt({ hash, status: 'ACCEPTED' });
 }
 
+async function fetchForfeitedBonds() {
+  if (!state.client) return;
+  try {
+    const raw = await state.client.readContract({
+      address: $('contract').value.trim(),
+      functionName: 'get_forfeited_bonds',
+      args: [],
+    });
+    const wei = BigInt(raw);
+    const genStr = formatWeiToGen(wei);
+    $('forfeited_hint').textContent = `Forfeited bonds in contract: ${genStr} GEN (${wei.toString()} wei)`;
+  } catch (_e) {
+    $('forfeited_hint').textContent = 'Forfeited bonds in contract: unknown';
+  }
+}
+
 async function fetchMinDisputeBond() {
   if (!state.client) return;
   try {
@@ -145,6 +162,7 @@ async function connect() {
   $('account').textContent = `Connected: ${state.account}`;
   out('Connected to Studionet.');
   await fetchMinDisputeBond();
+  await fetchForfeitedBonds();
 }
 
 /**
@@ -221,7 +239,7 @@ function renderVerdict(verdict, taskData) {
     rowTask.style.marginTop = '8px';
     rowTask.style.color = '#8b949e';
     const bondGen = formatWeiToGen(taskData.bondWei !== undefined ? taskData.bondWei : taskData.bond);
-    rowTask.textContent = `Total disputes: ${taskData.disputes || 0} | Locked bond: ${bondGen} GEN | Last dispute: ${taskData.last_dispute_time ? new Date(taskData.last_dispute_time * 1000).toLocaleString() : 'none'}`;
+    rowTask.textContent = `Total disputes: ${taskData.disputes || 0} | Bond forfeited on this task: ${bondGen} GEN | Last dispute: ${taskData.last_dispute_time ? new Date(taskData.last_dispute_time * 1000).toLocaleString() : 'none'}`;
     details.appendChild(rowTask);
   }
 }
@@ -353,12 +371,13 @@ async function checkDisputeFinality(hash) {
     if (newVerdict && state.preDisputeAccepted !== null) {
       const flipped = newVerdict.accepted !== state.preDisputeAccepted;
       flipMsg = flipped
-        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). verdict flipped, bond should be refunded (verify on-chain)`
-        : ` Verdict did NOT flip (remains ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond kept by contract.`;
+        ? ` Verdict FLIPPED (was ${state.preDisputeAccepted ? 'ACCEPTED' : 'REJECTED'}, now ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond will be refunded to your address as an on-chain EVM transfer — verify in Studio or your wallet.`
+        : ` Verdict did NOT flip (remains ${newVerdict.accepted ? 'ACCEPTED' : 'REJECTED'}). Bond forfeited to the contract — it is not returned.`;
     }
 
     setDisputeStatus(`Dispute finalized successfully!${flipMsg}`);
     out(receipt);
+    await fetchForfeitedBonds();
 
     // Update views
     $('task').value = taskId;
