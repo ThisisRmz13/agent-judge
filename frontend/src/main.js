@@ -414,7 +414,7 @@ async function refreshPrice() {
     const parsed = parseQuote(json);
     if (!parsed) {
       setPriceDisplay(null, pair);
-      state.lastAutoPrice = null;
+      clearAutoPrice();
       return;
     }
     const { price } = parsed;
@@ -424,9 +424,16 @@ async function refreshPrice() {
     state.lastAutoPrice = price;
   } catch (_e) {
     setPriceDisplay(null, pair);
-    // Do NOT clear field — leave whatever the user typed
-    state.lastAutoPrice = null;
+    // Never touch manual input; only drop a value we auto-filled ourselves
+    clearAutoPrice();
   }
+}
+
+/** Clear fields still holding the last auto price; keep lastAutoPrice so a later refresh can refill */
+function clearAutoPrice() {
+  if (state.lastAutoPrice === null) return;
+  autofillIfUntouched('reference', '');
+  autofillIfUntouched('answer', '');
 }
 
 function startPriceTimer() {

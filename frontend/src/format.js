@@ -17,10 +17,9 @@ export function parseQuote(json) {
   // Accept number or numeric string; reject non-numeric
   const num = Number(raw);
   if (!Number.isFinite(num) || num <= 0) return null;
-  // Convert from x1e6 fixed-point to 2-dp string without float drift
-  const whole = Math.trunc(num / 1e6);
-  const frac = Math.round(num % 1e6 / 1e4); // centesimal
-  return { price: `${whole}.${String(frac).padStart(2, '0')}` };
+  // Round to cents first so 1645.999999 becomes 1646.00, not 1645.100
+  const cents = Math.round(num / 1e4);
+  return { price: `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}` };
 }
 
 const WEI_PER_GEN = 1000000000000000000n; // 10^18

@@ -212,3 +212,8 @@ test('parseQuote: missing median_price_x1e6 returns null', () => {
   const json = { sufficient: true };
   assert.equal(parseQuote(json), null);
 });
+
+test('parseQuote: rounding carries into the whole part', () => {
+  const json = { sufficient: true, median_price_x1e6: 1645999999 };
+  assert.equal(parseQuote(json).price, '1646.00');
+});
