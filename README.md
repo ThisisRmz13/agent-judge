@@ -80,7 +80,7 @@ Plain Vite + vanilla JS (`frontend/src/`), no framework.
 ```text
 contracts/agent_judge.py      the Intelligent Contract
 relayer/                      Cloudflare Worker + shared multi-source adapter
-frontend/                     Vite app (src/, test/, mockups/)
+frontend/                     Vite app (src/, test/)
 tests/                        contract and quote-agreement tests
 docs/architecture.md          design, trust boundary, honest risks
 docs/verification.md          what was proven, and how
