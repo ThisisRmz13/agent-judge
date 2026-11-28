@@ -213,8 +213,13 @@ document.querySelector('#app').innerHTML = `
 const $ = (id) => document.getElementById(id);
 
 function out(value, error = false) {
-  $('output').textContent = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  $('output').textContent = typeof value === 'string' ? value : stringify(value);
   $('output').className = error ? 'err' : 'ok';
+}
+
+/** JSON.stringify that survives BigInt values in SDK receipts */
+function stringify(value) {
+  return JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2);
 }
 
 /** Sync task2 (evaluate panel) with task (submit panel) and vice versa */
@@ -253,17 +258,22 @@ function clearBanner(id) {
 }
 
 // ── Activity ───────────────────────────────────────────────────────────────
-function addActivity(type, label, hash) {
+function addActivity(type, label, hash = null, detail = null) {
   const id = ++_activitySeq;
   const time = new Date().toLocaleTimeString();
-  state.activity.unshift({ id, type, label, hash, time });
+  state.activity.unshift({ id, type, label, hash, detail, time });
   if (state.activity.length > 50) state.activity.pop();
   renderActivity();
   return id;
 }
-function updateActivity(id, type, label) {
+function updateActivity(id, type, label, hash = null, detail = null) {
   const item = state.activity.find((a) => a.id === id);
-  if (item) { item.type = type; item.label = label; }
+  if (item) {
+    item.type = type;
+    item.label = label;
+    if (hash) item.hash = hash;
+    if (detail) item.detail = detail;
+  }
   renderActivity();
 }
 function renderActivity() {
@@ -273,9 +283,14 @@ function renderActivity() {
     return;
   }
   list.innerHTML = '';
-  state.activity.forEach(({ type, label, hash, time }) => {
+  state.activity.forEach(({ type, label, hash, detail, time }) => {
     const li = document.createElement('li');
     li.className = 'activity-item';
+
+    // <details> gives click/keyboard expand for free; no open-state to track
+    const box = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.className = 'activity-summary';
 
     const dot = document.createElement('span');
     dot.className = `activity-dot ${type}`;
@@ -286,7 +301,6 @@ function renderActivity() {
     const lbl = document.createElement('div');
     lbl.className = 'activity-label';
     lbl.textContent = label;
-
     body.appendChild(lbl);
 
     if (hash) {
@@ -298,6 +312,7 @@ function renderActivity() {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       link.textContent = `${hash.slice(0, 10)}…`;
+      link.addEventListener('click', (e) => e.stopPropagation()); // open explorer, not the row
       meta.appendChild(link);
       body.appendChild(meta);
     }
@@ -306,9 +321,40 @@ function renderActivity() {
     timeEl.className = 'activity-time';
     timeEl.textContent = time;
 
-    li.appendChild(dot);
-    li.appendChild(body);
-    li.appendChild(timeEl);
+    summary.appendChild(dot);
+    summary.appendChild(body);
+    summary.appendChild(timeEl);
+    box.appendChild(summary);
+
+    if (detail || hash) {
+      const pane = document.createElement('div');
+      pane.className = 'activity-detail';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'activity-copy';
+      copyBtn.textContent = 'Copy details';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(detail || hash);
+          copyBtn.textContent = 'Copied';
+        } catch {
+          copyBtn.textContent = 'Copy failed';
+        }
+        setTimeout(() => { copyBtn.textContent = 'Copy details'; }, 1200);
+      });
+      pane.appendChild(copyBtn);
+
+      if (detail) {
+        const pre = document.createElement('pre');
+        pre.className = 'activity-pre';
+        pre.textContent = detail;
+        pane.appendChild(pre);
+      }
+      box.appendChild(pane);
+    }
+
+    li.appendChild(box);
     list.appendChild(li);
   });
 }
@@ -358,8 +404,9 @@ $('connect').addEventListener('click', async () => {
     await connect();
     addActivity('ok', `Wallet connected: ${state.account}`);
   } catch (e) {
-    out(mapContractError(e), true);
-    addActivity('err', mapContractError(e));
+    const msg = mapContractError(e);
+    out(msg, true);
+    addActivity('err', msg, null, msg);
   }
 });
 
@@ -628,7 +675,7 @@ $('create').addEventListener('click', async () => {
     ]);
     clearBanner('create_banner');
     out(receipt);
-    updateActivity(actId, 'ok', `Task created · pair ${pair}`);
+    updateActivity(actId, 'ok', `Task created · pair ${pair}`, receipt.transactionHash, stringify(receipt));
     // mark step 1 done
     $('tab0').classList.add('done');
   } catch (e) {
@@ -636,7 +683,7 @@ $('create').addEventListener('click', async () => {
     const msg = mapContractError(e);
     setBanner('create_banner', 'create_banner_text', 'error', msg);
     out(msg, true);
-    updateActivity(actId, 'err', `Create failed: ${msg}`);
+    updateActivity(actId, 'err', `Create failed: ${msg}`, null, msg);
   }
 });
 
@@ -652,14 +699,14 @@ $('submit').addEventListener('click', async () => {
     ]);
     clearBanner('submit_banner');
     out(receipt);
-    updateActivity(actId, 'ok', `Answer submitted for ${$('task').value.trim()}`);
+    updateActivity(actId, 'ok', `Answer submitted for ${$('task').value.trim()}`, receipt.transactionHash, stringify(receipt));
     $('tab1').classList.add('done');
   } catch (e) {
     clearBanner('submit_banner');
     const msg = mapContractError(e);
     setBanner('submit_banner', 'submit_banner_text', 'error', msg);
     out(msg, true);
-    updateActivity(actId, 'err', `Submit failed: ${msg}`);
+    updateActivity(actId, 'err', `Submit failed: ${msg}`, null, msg);
   }
 });
 
@@ -673,7 +720,7 @@ $('evaluate').addEventListener('click', async () => {
     const receipt = await write('evaluate', [taskId]);
     clearBanner('eval_banner');
     out(receipt);
-    updateActivity(actId, 'ok', `Evaluated ${taskId}`, receipt.transactionHash);
+    updateActivity(actId, 'ok', `Evaluated ${taskId}`, receipt.transactionHash, stringify(receipt));
     $('tab2').classList.add('done');
     $('read').click();
   } catch (e) {
@@ -681,7 +728,7 @@ $('evaluate').addEventListener('click', async () => {
     const msg = mapContractError(e);
     setBanner('eval_banner', 'eval_banner_text', 'error', msg);
     out(msg, true);
-    updateActivity(actId, 'err', `Evaluate failed: ${msg}`);
+    updateActivity(actId, 'err', `Evaluate failed: ${msg}`, null, msg);
   }
 });
 
@@ -746,7 +793,7 @@ async function checkDisputeFinality(hash, actId) {
     setDisputeStatus(`Dispute execution failed: ${execCheck.error}`, true);
     $('check_dispute_btn').style.display = 'none';
     out(receipt, true);
-    if (actId) updateActivity(actId, 'err', `Dispute failed: ${execCheck.error}`, hash);
+    if (actId) updateActivity(actId, 'err', `Dispute failed: ${execCheck.error}`, hash, execCheck.error);
     clearBanner('dispute_banner');
     return;
   }
@@ -840,7 +887,7 @@ $('dispute_btn').addEventListener('click', async () => {
     const friendly = mapContractError(e);
     setDisputeStatus(`Dispute failed: ${friendly}`, true);
     out(e.message || e, true);
-    updateActivity(actId, 'err', `Dispute failed: ${friendly}`);
+    updateActivity(actId, 'err', `Dispute failed: ${friendly}`, null, friendly);
   }
 });
 
