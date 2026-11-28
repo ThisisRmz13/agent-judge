@@ -58,9 +58,12 @@ On-chain cycle on instance E (2026-11-28, live relayer):
 |------|--------|
 | `create_task` | `task-4`, tx `0xfbe9b0951ca4c21e34ab337f9d7153732aeac44a47e77f6181c5525ed456d6cb`, `ACCEPTED`, `MAJORITY_AGREE` |
 | `evaluate` | accepted, live price 1645, difference 30.4 bps, 3 sources, bybit `http_403` |
+| `create_task` (from the Netlify build) | `task-5`, tx `0xf39e90a0a64de0d5e07dbb2eddbea4790043c252f67eef78b93907312e7c654d`, auto-filled price `1648.61` |
 
-The `create_task` calldata was `["ETH price","1645.45",100,"ETHUSDC"]`, with `1645.45`
-filled automatically by the frontend from the live quote.
+Both `create_task` calldata were `["ETH price", …, 100, "ETHUSDC"]`, with the price filled
+automatically by the frontend from the live quote. The production frontend is
+`https://agent-judge-v2.netlify.app`, built from `frontend/` by Netlify on every push to
+`main`.
 
 
 On-chain run on 2026-11-23 on the first instance (all FINALIZED):

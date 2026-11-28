@@ -178,6 +178,20 @@ Evidence:
 
 Forfeited bonds stay in the contract by design and are never forwarded in v2.
 
+## 8. Frontend deployment (Netlify, 2026-11-28)
+
+`https://agent-judge-v2.netlify.app` is built from `frontend/` on every push to `main`
+(`netlify.toml`) and serves the production bundle. Two checks from outside the machine:
+
+- `GET https://agent-judge-v2.netlify.app/quote?pair=ETHUSDC` returns live JSON through
+  the `/quote` redirect: 4 sources, `median_price_x1e6` 1648265000, spread 2.91 bps,
+  `sufficient: true`. Without that redirect the SPA fallback would return HTML and the
+  price would silently fail, so this is the regression check for the proxy.
+- A task was created from the deployed page with the price filled automatically:
+  `create_task(["ETH price","1648.61",100,"ETHUSDC"])` → `"task-5"`, tx
+  `0xf39e90a0a64de0d5e07dbb2eddbea4790043c252f67eef78b93907312e7c654d`,
+  `ACCEPTED`, `MAJORITY_AGREE`, `FINISHED_WITH_RETURN`.
+
 ## On-chain evidence (Studionet, 2026-11-23 to 2026-11-28)
 
 Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (first v2 instance), deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.

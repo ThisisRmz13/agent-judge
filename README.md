@@ -40,7 +40,7 @@ the contract. Only the task creator may dispute.
 |-------|-------|
 | Contract (v2, current) | Studionet `0xF09cB4747541eE06794EcADefa7de40f062e7C83` |
 | Relayer | `https://agent-judge-v2.mr-aliramezani2.workers.dev` (`/health`, `/quote`) |
-| Frontend | `frontend/` — Vite build, deployed on Netlify (`netlify.toml`) |
+| Frontend | `https://agent-judge-v2.netlify.app` — built from `frontend/`, deployed by Netlify on every push to `main` (`netlify.toml`) |
 
 The relayer runs `QUOTE_MODE=live` with Kraken, Bybit, OKX and Bitstamp
 (`ENABLE_BITSTAMP="1"`), and needs no API key. The contract takes the relayer URL as a
