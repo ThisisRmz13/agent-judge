@@ -22,6 +22,26 @@ export function parseQuote(json) {
   return { price: `${Math.trunc(cents / 100)}.${String(cents % 100).padStart(2, '0')}` };
 }
 
+/**
+ * Map a short price history to an SVG polyline `points` string.
+ * Returns '' with fewer than two samples (nothing to draw).
+ */
+export function sparkPoints(history, width = 46, height = 16) {
+  if (!Array.isArray(history) || history.length < 2) return '';
+  const min = Math.min(...history);
+  const max = Math.max(...history);
+  const span = max - min || 1;
+  const stepX = width / (history.length - 1);
+  const pad = 1;
+  return history
+    .map((v, i) => {
+      const x = i * stepX;
+      const y = height - pad - ((v - min) / span) * (height - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
 const WEI_PER_GEN = 1000000000000000000n; // 10^18
 
 /**

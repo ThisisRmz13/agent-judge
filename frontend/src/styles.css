@@ -35,37 +35,56 @@ body {
 
 /* ── Layout ──────────────────────────────────────────────── */
 .wrap {
-  max-width: 900px;
+  max-width: 1080px;
   margin: 0 auto;
   padding: 20px 16px 48px;
 }
 
-/* ── Header strip ────────────────────────────────────────── */
-.app-header {
+/* ── Ticker header ───────────────────────────────────────── */
+.ticker-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 10px 14px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 12px;
+}
+.ticker-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.brand { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--accent); white-space: nowrap; }
+.ticker-divider { width: 1px; height: 16px; background: var(--border2); }
+/* the feed reuses .price-strip child styles; strip its own box */
+.ticker-bar .price-strip { padding: 0; background: none; border: none; border-radius: 0; }
+.sparkline { color: var(--ok); display: block; flex-shrink: 0; }
+.header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+/* ── Two-column terminal layout ──────────────────────────── */
+.terminal-grid {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 14px;
+  align-items: start;
+}
+.terminal-main { min-width: 0; }
+.activity-panel {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 10px;
-  margin-bottom: 16px;
+  padding: 14px;
+  min-width: 0;
 }
-.app-header h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: .02em;
-  color: var(--accent);
-}
-.app-header p {
-  margin: 0;
+.activity-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
   font-size: 12px;
-  color: var(--muted);
+  font-weight: 600;
 }
-.header-left { display: flex; flex-direction: column; gap: 2px; }
-.header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
 /* connection badge */
 .conn-badge {
@@ -544,10 +563,13 @@ pre#output.err { color: var(--err); }
 #dispute_status.ok  { color: var(--ok); }
 #dispute_status.err { color: var(--err); }
 
-/* ── Responsive 375 px ───────────────────────────────────── */
+/* ── Responsive ──────────────────────────────────────────── */
+@media (max-width: 768px) {
+  .terminal-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 375px) {
   .wrap { padding: 10px 10px 36px; }
-  .app-header { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .ticker-bar { flex-direction: column; align-items: flex-start; gap: 8px; }
   .header-right { width: 100%; justify-content: space-between; }
   .stepper { gap: 0; }
   .step-btn { padding: 8px 10px; font-size: 12px; }

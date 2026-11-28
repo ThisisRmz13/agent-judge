@@ -9,6 +9,7 @@ import {
   mapContractError,
   checkReceiptExecution,
   parseQuote,
+  sparkPoints,
 } from './format.js';
 import './styles.css';
 
@@ -21,6 +22,7 @@ const state = {
   lastDisputeHash: null,
   preDisputeAccepted: null,
   lastAutoPrice: null,   // last price written automatically; track to avoid overwriting manual input
+  priceHistory: [],      // last few live prices for the header sparkline
   priceTimer: null,
   activity: [],          // { id, type:'ok'|'err'|'info'|'pending', label, hash, time }
 };
@@ -30,11 +32,21 @@ let _activitySeq = 0;
 document.querySelector('#app').innerHTML = `
 <div class="wrap">
 
-  <!-- Header -->
-  <header class="app-header">
-    <div class="header-left">
-      <h1>⚖ Agent Judge</h1>
-      <p>On-chain task evaluation · GenLayer Studionet</p>
+  <!-- Ticker header -->
+  <header class="ticker-bar">
+    <div class="ticker-left">
+      <span class="brand">⚖ Agent Judge</span>
+      <span class="ticker-divider"></span>
+      <div class="price-strip" id="price_strip" aria-live="polite" aria-atomic="true">
+        <span class="price-dot" id="price_dot"></span>
+        <span class="pair-label" id="price_pair">ETHUSDC</span>
+        <span class="price-val mono" id="price_val">—</span>
+        <svg id="sparkline" class="sparkline" width="46" height="16" viewBox="0 0 46 16" aria-hidden="true">
+          <polyline id="sparkline_poly" fill="none" stroke="currentColor" stroke-width="1.5"
+                    stroke-linecap="round" stroke-linejoin="round" points="" />
+        </svg>
+        <span class="price-muted" id="price_meta"></span>
+      </div>
     </div>
     <div class="header-right">
       <span class="conn-badge" id="conn_badge">
@@ -54,6 +66,9 @@ document.querySelector('#app').innerHTML = `
     <span class="net-pill">E · live</span>
   </div>
 
+  <div class="terminal-grid">
+  <section class="terminal-main">
+
   <!-- Stepper tabs -->
   <nav class="stepper" role="tablist" aria-label="Steps">
     <button class="step-btn active" id="tab0" role="tab" aria-selected="true"  aria-controls="panel0" data-panel="0">
@@ -68,9 +83,6 @@ document.querySelector('#app').innerHTML = `
     <button class="step-btn"        id="tab3" role="tab" aria-selected="false" aria-controls="panel3" data-panel="3">
       <span class="step-num">4</span>Dispute
     </button>
-    <button class="step-btn"        id="tab4" role="tab" aria-selected="false" aria-controls="panel4" data-panel="4">
-      <span class="step-num">5</span>Activity
-    </button>
   </nav>
 
   <!-- Panels container -->
@@ -78,14 +90,6 @@ document.querySelector('#app').innerHTML = `
 
     <!-- ── Panel 0: Create task ── -->
     <div class="panel active" id="panel0" role="tabpanel" aria-labelledby="tab0">
-
-      <!-- Live price strip -->
-      <div class="price-strip" id="price_strip" aria-live="polite" aria-atomic="true">
-        <span class="price-dot" id="price_dot"></span>
-        <span class="pair-label" id="price_pair">ETHUSDC</span>
-        <span class="price-val mono" id="price_val">—</span>
-        <span class="price-muted" id="price_meta"></span>
-      </div>
 
       <div class="tx-banner" id="create_banner" role="status" aria-live="assertive">
         <span class="spinner"></span>
@@ -195,17 +199,22 @@ document.querySelector('#app').innerHTML = `
       <div id="dispute_status" role="status" aria-live="polite"></div>
     </div>
 
-    <!-- ── Panel 4: Activity ── -->
-    <div class="panel" id="panel4" role="tabpanel" aria-labelledby="tab4">
-      <ul class="activity-list" id="activity_list" aria-label="Transaction activity">
-        <li class="empty-state">
-          <div class="empty-icon">📋</div>
-          No activity yet. Create a task to get started.
-        </li>
-      </ul>
-    </div>
-
   </div><!-- /panels -->
+  </section>
+
+  <aside class="activity-panel" aria-label="Live Activity">
+    <div class="activity-header">
+      <span>Live Activity</span>
+      <span class="price-muted">Click a row to inspect</span>
+    </div>
+    <ul class="activity-list" id="activity_list" aria-label="Transaction activity">
+      <li class="empty-state">
+        <div class="empty-icon">📋</div>
+        No activity yet. Create a task to get started.
+      </li>
+    </ul>
+  </aside>
+  </div><!-- /terminal-grid -->
 </div><!-- /wrap -->
 `;
 
@@ -229,7 +238,7 @@ function syncTaskId(src, dst) {
 
 // ── Tab navigation ─────────────────────────────────────────────────────────
 function switchTab(idx) {
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     const btn = $(`tab${i}`);
     const panel = $(`panel${i}`);
     const active = i === idx;
@@ -442,6 +451,12 @@ function setPriceDisplay(price, pair) {
   $('price_dot').className = 'price-dot';
 }
 
+/** Draw the last few prices as a header sparkline */
+function renderSparkline() {
+  const poly = $('sparkline_poly');
+  if (poly) poly.setAttribute('points', sparkPoints(state.priceHistory, 46, 16));
+}
+
 /** Fill reference & answer only if field is empty OR still shows last auto value */
 function autofillIfUntouched(fieldId, newPrice) {
   const el = $(fieldId);
@@ -466,6 +481,9 @@ async function refreshPrice() {
     }
     const { price } = parsed;
     setPriceDisplay(price, pair);
+    state.priceHistory.push(Number(price));
+    if (state.priceHistory.length > 7) state.priceHistory.shift();
+    renderSparkline();
     autofillIfUntouched('reference', price);
     autofillIfUntouched('answer', price);
     state.lastAutoPrice = price;
@@ -492,7 +510,12 @@ function startPriceTimer() {
 // Start immediately on load
 startPriceTimer();
 // Restart timer when pair changes
-$('pair').addEventListener('change', () => { state.lastAutoPrice = null; startPriceTimer(); });
+$('pair').addEventListener('change', () => {
+  state.lastAutoPrice = null;
+  state.priceHistory = [];
+  renderSparkline();
+  startPriceTimer();
+});
 
 // ── Inline validation ──────────────────────────────────────────────────────
 function validateField(inputId, hintId, check) {
