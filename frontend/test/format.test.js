@@ -9,6 +9,7 @@ import {
   parseVerdictSafely,
   mapContractError,
   checkReceiptExecution,
+  parseQuote,
 } from '../src/format.js';
 
 test('parseGenToWei: converts valid integer and decimal strings', () => {
@@ -172,4 +173,42 @@ test('checkReceiptExecution: detects execution failure and consensus failure', (
     ok: false,
     error: 'Consensus failure: DISAGREE',
   });
+});
+
+// ── parseQuote ────────────────────────────────────────────────────────────────
+
+test('parseQuote: healthy quote returns price string', () => {
+  const json = {
+    sufficient: true,
+    median_price_x1e6: 1722855000, // 1722.855000
+    sources_count: 2,
+    agreeing_count: 2,
+  };
+  const result = parseQuote(json);
+  assert.ok(result !== null);
+  assert.ok(typeof result.price === 'string');
+  // Should be 1722.86 (centesimal rounding of 1722.855)
+  assert.equal(result.price, '1722.86');
+});
+
+test('parseQuote: sufficient:false returns null', () => {
+  const json = { sufficient: false, median_price_x1e6: 1722855000 };
+  assert.equal(parseQuote(json), null);
+});
+
+test('parseQuote: malformed JSON (non-object) returns null', () => {
+  assert.equal(parseQuote(null), null);
+  assert.equal(parseQuote('not an object'), null);
+  assert.equal(parseQuote(42), null);
+  assert.equal(parseQuote([]), null);
+});
+
+test('parseQuote: price zero returns null', () => {
+  const json = { sufficient: true, median_price_x1e6: 0 };
+  assert.equal(parseQuote(json), null);
+});
+
+test('parseQuote: missing median_price_x1e6 returns null', () => {
+  const json = { sufficient: true };
+  assert.equal(parseQuote(json), null);
 });

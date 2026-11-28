@@ -1,6 +1,28 @@
 // Pure formatting, parsing, and contract error mapping module.
 // No floating point operations for wei/GEN conversions.
 
+/**
+ * Parses a /quote JSON response from the relayer.
+ * Returns { price: string } where price is the median formatted to 2 dp,
+ * or null if the quote is not usable (sufficient !== true, median_price_x1e6
+ * missing/zero, or JSON is malformed).
+ *
+ * @param {unknown} json - Already-parsed JSON object (not a string).
+ */
+export function parseQuote(json) {
+  if (json === null || typeof json !== 'object' || Array.isArray(json)) return null;
+  if (json.sufficient !== true) return null;
+  const raw = json.median_price_x1e6;
+  if (raw === undefined || raw === null) return null;
+  // Accept number or numeric string; reject non-numeric
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  // Convert from x1e6 fixed-point to 2-dp string without float drift
+  const whole = Math.trunc(num / 1e6);
+  const frac = Math.round(num % 1e6 / 1e4); // centesimal
+  return { price: `${whole}.${String(frac).padStart(2, '0')}` };
+}
+
 const WEI_PER_GEN = 1000000000000000000n; // 10^18
 
 /**
