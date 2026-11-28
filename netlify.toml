@@ -1,10 +1,17 @@
-# Netlify now serves the frontend build only. The relayer moved to a Cloudflare
-# Worker (relayer/worker.js, deployed as agent-judge-v2), so /quote and /health
-# are no longer Netlify Functions or Netlify redirects.
+# Netlify serves the frontend build only. The relayer is a separate Cloudflare
+# Worker (relayer/worker.js, deployed as agent-judge-v2), so /quote is proxied
+# here instead of being a Netlify Function.
 
 [build]
   command = "cd frontend && npm install && npm run build"
   publish = "frontend/dist"
+
+# Must come before the SPA catch-all, otherwise /quote returns index.html.
+[[redirects]]
+  from = "/quote"
+  to = "https://agent-judge-v2.mr-aliramezani2.workers.dev/quote"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/*"

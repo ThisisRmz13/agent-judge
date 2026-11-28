@@ -101,15 +101,19 @@ The only recorded Actions run for this implementation is `b9f9634` (below). The 
 
 - `b9f9634` — https://github.com/ThisisRmz13/agent-judge/actions/runs/34350684187 — `success` (historical, `main` line)
 
-Current local verification (2026-11-22; relayer re-run 2026-11-23):
+Current local verification (2026-11-28; relayer re-run 2026-11-26):
 
 ```text
 python -m pytest -q                        → 68 passed  (behavior 48, quote agreement 10, static 10)
 npm test (relayer)                         → 51 passed
-node --test test/format.test.js (frontend) → 8 passed
+node --test test/format.test.js (frontend) → 14 passed
+npm run build (frontend)                   → green
 ```
 
-The `frontend` job runs `npm install` and `npm run build` in `frontend/`. `frontend/package-lock.json` pins `genlayer-js` to `1.1.8` and `vite` to `8.3.1`, so the CI build resolves the same dependency tree as the local build.
+The `frontend` job runs `npm install` and `npm run build` in `frontend/`.
+`frontend/package-lock.json` pins `genlayer-js` to `2.2.0` and `vite` to `8.3.1`.
+The 2.x pin is required: `write` calls `estimateTransactionFeesForWrite()`, which 1.x
+does not expose, and 1.x transactions fail with `FeesDistributionMissing`.
 
 ## 6. Studio / live integration flow
 
@@ -139,11 +143,54 @@ Observations (3 local samples; the on-chain reads and their results are recorded
 - Kraken `age_ms` was 0 in all calls: the adapter uses fetch time as the timestamp (`relayer/providers.js`), so `age_ms = receivedAt − timestamp_ms = 0` by construction.
 - These 3 samples say nothing about long-run availability.
 
-## On-chain evidence (Studionet, 2026-11-23 and 2026-11-24)
+## 7. Refund is an external EVM message (fix `2670daf`)
+
+**File:** `contracts/agent_judge.py` (`_Recipient`, `dispute`)
+
+A refund pays an EVM account, so it cannot be an IC→IC message. `e562fef` had replaced
+the non-existent `gl.ContractAt` with `gl.get_contract_at`, which is the right call for
+another Intelligent Contract but cannot carry value. Instance C
+(`0x7B5a6c6Ae35A856751541ed2883fE0431A71B4AD`, live relayer) demonstrated exactly that:
+the dispute flipped the verdict, state zeroed the bond, and the refund never arrived.
+
+`2670daf` replaced the call with a minimal external interface:
+
+```python
+@gl.evm.contract_interface
+class _Recipient:
+    class Emitter:
+        def emit_transfer(self, value: u256) -> None: ...
+
+_Recipient(gl.message.sender_address).emit_transfer(value=bond)
+```
+
+Evidence:
+
+- **Instance D** `0xC457531D0b94768645B7D99c5c5DaBbF7ae1CaF3` (mock relayer, deployed
+  after `2670daf`): the flipped dispute produced an **External message** and the creator
+  received the bond. The same instance also exercised forfeit three times, the cooldown,
+  the per-task dispute cap, a below-minimum bond, a second `evaluate`, an empty pair and a
+  wrong argument type.
+- **Instance E** `0xF09cB4747541eE06794EcADefa7de40f062e7C83` (live relayer, deployed
+  after `2670daf`): create, submit, evaluate and read against live quotes; verdict
+  `ACCEPTED` with 1645, difference 30.4 bps, 3 sources, bybit `http_403`. The refund
+  branch is not re-run on E; D is the refund evidence.
+
+Forfeited bonds stay in the contract by design and are never forwarded in v2.
+
+## On-chain evidence (Studionet, 2026-11-23 to 2026-11-28)
 
 Contract: `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (first v2 instance), deployer `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`. Every transaction below is FINALIZED on Studionet, contract via `MAJORITY_AGREE` with 5 of 5 validators agreeing.
 
-**Current instance for the live-relayer cycle is A, `0x67f541b26964f4c59c011bF1A582dd174015Cb00`** (the 2026-11-25 live-relayer test). A and B are pre-fix for the refund leg (see "Pre-fix instances A and B" below); the final instance C replaces them after `e562fef`. The earlier instances are kept as historical records only: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (2026-11-24) and `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (2026-11-23, whose deployed bytecode predates the callback fix, so `attest_price_for` there still fails with `TypeError: address expected`).
+**Current instance is E, `0xF09cB4747541eE06794EcADefa7de40f062e7C83`** (live relayer,
+deployed after the refund fix `2670daf`). Instance D
+`0xC457531D0b94768645B7D99c5c5DaBbF7ae1CaF3` (mock relayer, same code) carries the refund
+evidence; C `0x7B5a6c6Ae35A856751541ed2883fE0431A71B4AD` is the pre-fix instance whose
+refund stayed stuck. The earlier instances are kept as historical records only:
+`0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (2026-11-24) and
+`0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` (2026-11-23, whose deployed bytecode
+predates the callback fix, so `attest_price_for` there still fails with `TypeError:
+address expected`).
 
 | Step | Transaction |
 |------|-------------|
@@ -179,7 +226,9 @@ The 2026-11-24 instance `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx 
 
 ### Pre-fix instances A and B (2026-11-25)
 
-Instances A (`0x67f541b26964f4c59c011bF1A582dd174015Cb00`, live relayer) and B (`0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e`, mock relayer) were deployed before `e562fef`, so they are **pre-fix** for the refund leg. A proved the forfeit path and the negative paths; B proved the dispute flip, but the refund branch then raised `AttributeError: module 'genlayer.gl' has no attribute 'ContractAt'` (tx `0x41a8ee43b7923ba8c62bc61cb4b0dc40538e790e10bc84ab4fe59c1cd6d39b84`, FINALIZED / ERROR, 4/4 agreeing validators, 3 rotations). No on-chain refund is proven by A or B; a rejected dispute there consumed nothing and kept no bond. Instance C, deployed after the fix with the same constructor values, carries the final refund/forfeit evidence, and this section is updated with its address and tx table after that run.
+Instances A (`0x67f541b26964f4c59c011bF1A582dd174015Cb00`, live relayer) and B (`0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e`, mock relayer) were deployed before `e562fef`, so they are **pre-fix** for the refund leg. A proved the forfeit path and the negative paths; B proved the dispute flip, but the refund branch then raised `AttributeError: module 'genlayer.gl' has no attribute 'ContractAt'` (tx `0x41a8ee43b7923ba8c62bc61cb4b0dc40538e790e10bc84ab4fe59c1cd6d39b84`, FINALIZED / ERROR, 4/4 agreeing validators, 3 rotations). No on-chain refund is proven by A or B.
+
+Instance C (`0x7B5a6c6Ae35A856751541ed2883fE0431A71B4AD`, live relayer) was deployed after `e562fef` and proved the second half of the bug: `gl.get_contract_at` exists, but an IC→IC message cannot pay an EVM account, so the bond left the task state and never arrived. The real fix is `2670daf` (external EVM message), proven on D and running live on E — see section 7.
 
 ## Notes for the steward
 

@@ -1,135 +1,132 @@
 # Agent Judge
 
-A GenLayer Intelligent Contract that evaluates agent answers against an external market quote while keeping the final verdict and reputation logic on-chain.
+A GenLayer Intelligent Contract that scores an AI agent's answer against a **live market
+price**, and stores the verdict, the bond and the reputation on-chain.
 
-## What's new in v2
+The question it answers: *did this agent report the right number?* An agent submits
+`1645.45` for ETH/USDC; the contract fetches the price itself from four exchanges inside
+a consensus round; the verdict is `ACCEPTED` or `REJECTED` within the task's tolerance,
+and the agent's reputation moves with it. No LLM sits in the numeric comparison.
 
-> [!NOTE]
-> v2 is deployed on Studionet at `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (deploy tx `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f`, FINALIZED, MAJORITY_AGREE). **Use this address for every call.** The first v2 instance `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2` is kept only as the record of the 2026-11-23 task cycle: its deployed bytecode predates the fix, so `attest_price_for` there still fails with `TypeError: address expected`. The frontend default and the interaction instructions below target the current address. The v1 contract remains at `0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`.
+## What v2 does today
 
-- **Task-bound trading pair**: `create_task` now accepts and permanently binds the trading pair into the task state, removing pair-switching attack surfaces.
-- **Simplified `evaluate` & `dispute` interface**: `evaluate(task_id)` and `dispute(task_id)` no longer accept a `pair` parameter and read directly from task storage.
-- **Payable disputes with GEN bond**: Calling `dispute` requires a minimum GEN bond (`min_dispute_bond`), enforces a cooldown window between attempts (`dispute_cooldown_seconds`), and caps attempts per task (`max_disputes_per_task`).
-- **Multi-source quote validation**: Relayer queries four exchanges — Kraken, Bybit, OKX and Bitstamp (`ENABLE_BITSTAMP="1"` in `relayer/wrangler.toml`; without the flag the active set is Kraken, Bybit and OKX) — returning median and spread. Contract enforces per-source clock freshness and spread limits.
-- **Cross-contract price attestation**: Added `attest_price` and `attest_price_for` for asynchronous callbacks into external contracts such as ProofCourt.
+Four steps, four contract calls:
 
-## Relayer
+| Step | Call | What happens |
+|------|------|--------------|
+| 1 | `create_task(prompt, reference_value, tolerance_bps, pair)` | Stores the task and **binds the trading pair** to it |
+| 2 | `submit_answer(task_id, answer_value, agent_label)` | An agent commits its answer |
+| 3 | `evaluate(task_id)` | Fetches a multi-source quote, compares it, writes the verdict |
+| 4 | `dispute(task_id)` — payable | The creator stakes a GEN bond to challenge the verdict |
 
-The relayer is a multi-source Cloudflare Worker (`relayer/worker.js`, deployed
-as `agent-judge-v2` so the live v1 Worker named `agent-judge` is never
-overwritten):
+Then `get_task(task_id)` and `get_reputation(agent_label)` read the result back.
 
-- `GET /health` reports the mode, the minimum source count and the provider order.
-  The active sources are Kraken, Bybit, OKX and Bitstamp; Bitstamp is enabled by
-  `ENABLE_BITSTAMP="1"` in `relayer/wrangler.toml`, and without that flag the set
-  falls back to Kraken, Bybit and OKX. Every drop keeps its
-  reason in `dropped_sources`.
-- Caching is best effort only: the in-isolate Map is not visible on
-  `*.workers.dev`, so two calls can both hit the exchanges. Provider `timestamp`
-  and `age_ms` are always the exchange's own values, never refreshed by the Worker.
-- `GET /quote?pair=ETH/USDC&reference=1900` returns the per-source prices, the
-  median, the spread and every dropped source with its reason.
+**How the quote is agreed.** The relayer returns the median, the spread and every dropped
+source. Each validator re-fetches independently and agrees only if the normalized pair
+matches, the two medians are within `consensus_tolerance_bps` (50 by default) and both
+sides reach the same accepted/rejected outcome. Provider clocks and the dropped-source
+list are not compared. The tolerance check itself runs after consensus and is plain
+deterministic code.
 
-Netlify now builds and serves the frontend only; `netlify.toml` no longer
-defines functions or `/quote` and `/health` redirects. The Worker URL is a required
-argument to the contract constructor (`AgentJudge("https://agent-judge-v2.mr-aliramezani2.workers.dev")`);
-the contract has no default `relayer_url`.
+**Disputes cost something.** A dispute needs at least `min_dispute_bond` (1 GEN), waits
+out `dispute_cooldown_seconds` (60 s) between attempts, and is capped at
+`max_disputes_per_task` (3). A dispute that flips the verdict refunds the bond to the
+creator as an external EVM message; a dispute that does not flip it forfeits the bond to
+the contract. Only the task creator may dispute.
 
-## Quality-bar mapping
+## Live deployment
 
-**1. Real trust problem**
+| Piece | Where |
+|-------|-------|
+| Contract (v2, current) | Studionet `0xF09cB4747541eE06794EcADefa7de40f062e7C83` |
+| Relayer | `https://agent-judge-v2.mr-aliramezani2.workers.dev` (`/health`, `/quote`) |
+| Frontend | `frontend/` — Vite build, deployed on Netlify (`netlify.toml`) |
 
-Agent outputs can be wrong or stale. The judge obtains an external market reference and makes the verdict reproducible through GenLayer consensus.
+The relayer runs `QUOTE_MODE=live` with Kraken, Bybit, OKX and Bitstamp
+(`ENABLE_BITSTAMP="1"`), and needs no API key. The contract takes the relayer URL as a
+constructor argument: `AgentJudge("https://agent-judge-v2.mr-aliramezani2.workers.dev")`.
+The v1 contract stays untouched at `0xd34467e67057235Fa8732c99bE4dA9FD194ef24c`.
 
-**2. Intelligent Contract**
+## What v2 added over v1
 
-The core evaluation path is implemented as a Python GenLayer Intelligent Contract using a custom `gl.vm.run_nondet_unsafe` leader/validator pair around the external quote fetch. No LLM sits in the numeric comparison.
+- **Task-bound pair** — `create_task` takes the pair and stores it; `evaluate` and
+  `dispute` no longer accept one, so the pair cannot be switched between calls.
+- **Payable, rate-limited disputes** — bond, cooldown and per-task cap replace the free
+  one-shot dispute.
+- **Multi-source consensus** — `run_nondet_unsafe` with a tolerance, replacing the
+  byte-identical `strict_eq` fetch that live quotes could never satisfy.
+- **Cross-contract attestation** — `attest_price` and `attest_price_for` let another
+  contract (e.g. ProofCourt) settle on a price condition through an internal message.
+- **A real frontend** — see below.
 
-**3. Live or authoritative data path**
+## The frontend
 
-The relayer provides the external quote boundary. Mock mode remains available for local development, while the deployed Cloudflare Worker serves live quotes.
+Plain Vite + vanilla JS (`frontend/src/`), no framework.
 
-**4. Consensus-aware design**
-
-Each validator independently re-fetches the quote and compares only normalized structure: the same pair, both medians within `consensus_tolerance_bps` (50 by default), and the same accepted/rejected outcome. Provider clocks and the relayer's dropped-source list are excluded from the comparison. The tolerance comparison is deterministic and happens after consensus.
-
-**5. Working app path**
-
-`frontend/index.html` provides the interaction surface. The contract API is explicit and ready to connect to GenLayerJS. The relayer exposes `/health` and `/quote` for the external-data boundary.
-
-**6. Risk disclosure**
-
-Known limitations, provider dependence, relayer trust boundary, tolerance assumptions, reputation scope, and disputes are documented in `docs/architecture.md`.
-
-**7. Demonstrable testing**
-
-Static contract checks are included. Before submission, run them and execute a Studio integration flow for deployment, `create_task`, `submit_answer`, `evaluate`, `dispute`, and `get_task`.
-
-**8. Continued-use path**
-
-Reputation is persisted on-chain and exposed through `get_reputation`, while the architecture defines a path toward marketplace ranking and multi-source quote validation.
+- **Automatic price.** It fetches `/quote` every 15 s and fills the reference and answer
+  fields. Same-origin: Vite proxies `/quote` in development, `netlify.toml` proxies it in
+  production, so a reviewer needs no `curl` and no extension. A value you type yourself
+  is never overwritten.
+- **Read-only first.** Reading (`get_task`, `get_reputation`, bond hints) works with no
+  wallet. Connection is only required to send a transaction.
+- **Fees handled.** Writes call `estimateTransactionFeesForWrite()` and pass the result
+  as `fees`; `genlayer-js` is pinned to `2.2.0` because 1.x fails with
+  `FeesDistributionMissing`.
+- **Activity history.** Every transaction lands in a list with status, hash, a link to
+  the explorer, expandable details and a copy button.
 
 ## Repository
 
 ```text
-contracts/agent_judge.py
-relayer/server.js
-relayer/.env.example
-frontend/index.html
-tests/test_contract_static.py
-docs/architecture.md
+contracts/agent_judge.py      the Intelligent Contract
+relayer/                      Cloudflare Worker + shared multi-source adapter
+frontend/                     Vite app (src/, test/, mockups/)
+tests/                        contract and quote-agreement tests
+docs/architecture.md          design, trust boundary, honest risks
+docs/verification.md          what was proven, and how
+netlify.toml                  frontend build + /quote proxy
 ```
 
-## Run the relayer locally
+## Run it locally
 
 ```bash
-cd relayer
-npm install
-npm start
+# contract tests
+python -m pytest -q
+
+# relayer
+cd relayer && npm install && npm test
+
+# frontend (proxies /quote to the live Worker)
+cd frontend && npm install && npm run dev
 ```
 
-The local default mode is mock. The deployed Worker runs the live adapter (`QUOTE_MODE=live` in `relayer/wrangler.toml`).
+Build the static site with `npm run build` in `frontend/`; the output is
+`frontend/dist`.
 
-## GenLayer Studio
+## Verified on chain
 
-Load `contracts/agent_judge.py` into Studio and deploy it with:
+- **Instance E (live, current):** create → submit → evaluate → read. Verdict `ACCEPTED`,
+  live price 1645, difference 30.4 bps, 3 sources, bybit dropped `http_403`.
+- **Instance D (mock, same code):** refund delivered as an external EVM message, forfeit
+  three times, cooldown, dispute cap, low-bond rejection, double evaluate.
+- **Instance C:** the refund message is stuck because it was deployed before the EVM
+  refund fix; kept as evidence of that bug, not for use.
 
-```text
-AgentJudge("<worker-url>")   # the deployed agent-judge-v2 Worker URL
-```
+Tests: 68 contract tests, 51 relayer tests, 14 frontend tests, a green production build,
+and the GenVM linter (3 checks, 12 public methods). Details and transaction hashes are in
+`docs/verification.md`.
 
-Then exercise:
+## Known limits
 
-```text
-create_task(prompt, reference_value, tolerance_bps, pair)
-submit_answer(task_id, answer_value, agent_label)
-evaluate(task_id)
-dispute(task_id)   # payable: send at least min_dispute_bond
-get_task(task_id)
-get_reputation(agent_label)
-```
-
-`dispute` is restricted: only the task creator can call it, the call must carry a
-bond of at least `min_dispute_bond` (1 GEN by default), consecutive disputes on
-the same task must wait out `dispute_cooldown_seconds` (60 by default), and a
-task accepts at most `max_disputes_per_task` disputes (3 by default). A dispute
-that flips the verdict refunds the bond; a dispute that does not is forfeited to
-the contract.
-
-**Clock skew is not measured.** A quote whose timestamp is more than
-`CLOCK_SKEW_MS` (300,000 ms) ahead of the node clock is dropped as
-`timestamp_in_future`. 300 s comes from `af5adcb`; the actual GenVM lag has not
-been measured and the value has not been validated on-chain.
-`docs/fix_status_report.md` records `CLOCK_SKEW_MS = 5_000` (5 s), which was only
-the previous value of this constant; that discrepancy is unresolved, and no quote
-has been dropped for clock skew yet.
-
-Do not claim a successful live verdict until the Studio integration flow has actually been executed against the deployed relayer.
-
-## Testing
-
-```bash
-python -m pytest tests -q
-```
-
-For full GenLayer validation, also run the current GenLayer linter and Studio-mode integration tests in an installed GenLayer environment.
+- The refund is an asynchronous external message, not an atomic transfer. If the message
+  fails, the bond is already zeroed in state while the wei stays in the contract: stuck,
+  not double-spent.
+- A forfeited bond stays in the contract by design; v2 forwards it nowhere.
+- `CLOCK_SKEW_MS` is 300 s and has not been measured against real GenVM lag; no quote has
+  been dropped for clock skew yet.
+- The relayer is a trusted transport adapter. The contract verifies the quote's structure,
+  freshness and spread, not the exchange's honesty.
+- Bybit intermittently answers `http_403`, and the verdict proceeds on the remaining
+  sources (minimum two).
+- `attest_price_for` cannot be read synchronously: the answer arrives as an internal
+  message on `finalized`.

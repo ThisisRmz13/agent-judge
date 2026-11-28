@@ -16,14 +16,52 @@ compared against a recorded starting point.
 
 ## Deployed v2 contract
 
-- Superseded 2026-11-24 instance: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (do not call; kept as the record of the attestation evidence below).
-- Pre-fix instances deployed before `e562fef` (their refund leg calls `gl.ContractAt`, which the pinned runner does not have): A `0x67f541b26964f4c59c011bF1A582dd174015Cb00` (live relayer) and B `0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e` (mock relayer). Their evidence is labelled pre-fix; no on-chain refund is proven by them.
-- Instance C (deployed after `e562fef`, same constructor values) is the final on-chain evidence; its address and tx table are added here after that run.
-- Deploy tx of `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E`: `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED, MAJORITY_AGREE, 5/5 validators agree)
-- Deployer, and the task creator to use for dispute tests: `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`
-- Deployed 2026-11-24 with the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and constructor values `relayer_url`, 200, 10^18, 60, 3, 50.
-- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, is kept only as the record of the task-cycle evidence below. **Do not call it.** Its deployed bytecode predates the callback fix, so `attest_price_for` there still raises `TypeError: address expected` (tx `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts the value to `Address` before the emit.
-- No `Depends` change: a `kzybg95x1...` (v0.4 runner) experiment raised `NameError: name 'gl' is not defined` and was reverted.
+Refund-fix chain, oldest to newest. Each instance only proves what its own bytecode
+contains:
+
+| Instance | Relayer | After | Address | Proves |
+|----------|---------|-------|---------|--------|
+| A | live | pre-`e562fef` | `0x67f541b26964f4c59c011bF1A582dd174015Cb00` | forfeit path and rejections |
+| B | mock | pre-`e562fef` | `0x4E915d55b6380DF35a92433a2e46DB9E1C9F276e` | dispute flip reached the refund branch, then `AttributeError: gl.ContractAt` |
+| C | live | `e562fef` | `0x7B5a6c6Ae35A856751541ed2883fE0431A71B4AD` | refund still stuck: the internal IC→IC call cannot pay an EVM account |
+| D | mock | `2670daf` | `0xC457531D0b94768645B7D99c5c5DaBbF7ae1CaF3` | refund **delivered** as an external EVM message; forfeit ×3, cooldown, dispute cap, low bond, double evaluate |
+| E | live | `2670daf` | `0xF09cB4747541eE06794EcADefa7de40f062e7C83` | **current instance**: create, submit, evaluate, read on live quotes |
+
+- `e562fef` replaced the non-existent `gl.ContractAt` with `gl.get_contract_at`. That is
+  the correct call for an IC→IC message, but a caller cannot receive value, so a refund
+  sent that way stays in the contract (instance C).
+- `2670daf` replaced the internal call with an external EVM message:
+  `@gl.evm.contract_interface` on a minimal `_Recipient` wrapper, then
+  `_Recipient(addr).emit_transfer(value=bond)`. Instance D proved delivery, instance E
+  runs the same code against the live relayer.
+- Forfeit path keeps the bond in the contract by design; v2 forwards it nowhere.
+- Superseded 2026-11-24 instance: `0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E` (do not
+  call; kept as the record of the attested cross-contract evidence below). Deploy tx
+  `0xdc77270529ecf8edb00b041dc61120915e753c6f18319adb288b52b4fd2e588f` (FINALIZED,
+  MAJORITY_AGREE).
+- Deployer, and the task creator used for dispute tests:
+  `0x7A6daabed49CCc4a3d7862B88fb8b8Eb40e66b0A`.
+- All v2 instances use the same `Depends` hash as v1 (`py-genlayer:1jb45aa8...`) and
+  constructor values `relayer_url, 200, 10^18, 60, 3, 50`.
+- The first v2 instance, `0x89DCbB5c0EbD1997C0C7FEF33Fb0C2bA12217bA2`, is kept only as
+  the record of the task-cycle evidence below. **Do not call it.** Its deployed bytecode
+  predates the callback fix, so `attest_price_for` there still raises
+  `TypeError: address expected` (tx
+  `0x72f511f5cb33672b33423234fb633188e533352515f1e70e143e5a2388b40b65`). The fix converts
+  the value to `Address` before the emit.
+- No `Depends` change: a `kzybg95x1...` (v0.4 runner) experiment raised
+  `NameError: name 'gl' is not defined` and was reverted.
+
+On-chain cycle on instance E (2026-11-28, live relayer):
+
+| Step | Result |
+|------|--------|
+| `create_task` | `task-4`, tx `0xfbe9b0951ca4c21e34ab337f9d7153732aeac44a47e77f6181c5525ed456d6cb`, `ACCEPTED`, `MAJORITY_AGREE` |
+| `evaluate` | accepted, live price 1645, difference 30.4 bps, 3 sources, bybit `http_403` |
+
+The `create_task` calldata was `["ETH price","1645.45",100,"ETHUSDC"]`, with `1645.45`
+filled automatically by the frontend from the live quote.
+
 
 On-chain run on 2026-11-23 on the first instance (all FINALIZED):
 
@@ -150,11 +188,16 @@ which live quotes never guarantee. `_quote_snapshot` now uses
 
 The original v2 plan said to keep `gl.eq_principle.strict_eq` around the web fetch; that was deliberately changed in `b580f8b`.
 
-- Step 6: frontend shows sources, median, spread and a bond input.
-- Step 7: documentation and `verification.md`.
+- Step 6: frontend shows sources, median, spread and a bond input. **DONE** — later
+  rebuilt as the Paper wizard (one card per step) with an automatic live price,
+  read-only reads, fee estimation and expandable activity history.
+- Step 7: documentation and `verification.md`. **DONE** — README rewritten around the
+  current v2 behaviour; instances C/D/E recorded.
 - Step 8: deploy v2 to Studio and record on-chain evidence. **DONE 2026-11-23** — see "Deployed v2 contract" above.
-- Step 9: merge to `main`, tag `v2.0.0`, GitHub Release.
-- Step 10: submission material prepared, not submitted.
+- Step 9: merge to `main`, tag `v2.0.0`, GitHub Release. **Local only** — `main` carries
+  the v2 work, nothing is pushed, and tag `v2-rc1` points at `2670daf`.
+- Step 10: submission material prepared, not submitted. **In progress** for the Builder
+  milestone.
 
 ## Cross-contract price escrow (Step 5)
 
