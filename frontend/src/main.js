@@ -106,12 +106,19 @@ function requireClient() {
   return state.client;
 }
 
+// Studio requires the fee distribution with every write (genlayer-js >= 2).
+async function feesFor(client, address, functionName, args, value) {
+  const estimate = await client.estimateTransactionFeesForWrite({ address, functionName, args, value });
+  return { distribution: estimate.distribution, feeValue: estimate.feeValue };
+}
+
 // SDK writeContract requires value: bigint. Non-payable methods pass 0n.
 async function write(functionName, args, value = 0n) {
   const client = requireClient();
   const address = $('contract').value.trim();
   if (!address) throw new Error('Contract address is required.');
-  const hash = await client.writeContract({ address, functionName, args, value });
+  const fees = await feesFor(client, address, functionName, args, value);
+  const hash = await client.writeContract({ address, functionName, args, value, fees });
   return client.waitForTransactionReceipt({ hash, status: 'ACCEPTED' });
 }
 
@@ -415,11 +422,13 @@ $('dispute_btn').onclick = async () => {
     const bondWei = parseGenToWei($('dispute_bond').value);
 
     setDisputeStatus('Submitting dispute transaction...');
+    const fees = await feesFor(client, address, 'dispute', [taskId], bondWei);
     const hash = await client.writeContract({
       address,
       functionName: 'dispute',
       args: [taskId],
       value: bondWei,
+      fees,
     });
 
     state.lastDisputeHash = hash;
