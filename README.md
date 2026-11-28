@@ -113,8 +113,9 @@ Build the static site with `npm run build` in `frontend/`; the output is
   refund fix; kept as evidence of that bug, not for use.
 
 Tests: 68 contract tests, 51 relayer tests, 14 frontend tests, a green production build,
-and the GenVM linter (3 checks, 12 public methods). Details and transaction hashes are in
-`docs/verification.md`.
+and the GenVM linter (3 checks, 12 public methods). GitHub Actions runs the same suites on
+every push to `main` and is green on the current head. Details and transaction hashes are
+in `docs/verification.md`.
 
 ## Known limits
 

@@ -27,6 +27,7 @@
 - **Frontend test suite (Node)**: **14 passed** (`node --test test/format.test.js` in `frontend/`)
   - Tests formatting, quote parsing, unit conversions, big integer safety, and status parsing.
 - **Frontend production build**: **green** (`npm run build` in `frontend/`, output in `frontend/dist/`)
+- **GitHub Actions**: **green** on the pushed `main` (pytest, relayer tests, frontend build) — latest run for `8213455`
 - **GenVM static linter**: **passed (3 checks)** via `python -m genvm_linter.cli check contracts/agent_judge.py`
   - Validates 12 public methods (6 view, 6 write) and contract schema.
 

@@ -67,9 +67,9 @@ These four live in `tests/test_quote_agreement.py` (lines 81–128). Each one dr
 
 **Files:** `tests/test_contract_behavior.py`, `tests/test_contract_static.py`, `tests/test_quote_agreement.py`
 
-Behavioral tests: 45 tests in `tests/test_contract_behavior.py`; see the file for the list.
+Behavioral tests: 48 tests in `tests/test_contract_behavior.py`; see the file for the list.
 
-Agreement and tampered-quote tests (6):
+Agreement and tampered-quote tests (10, six named here):
 
 - `test_validator_agreement_accepts_legitimate_quote_movement`
 - `test_validator_agreement_rejects_excessive_quote_movement`
@@ -97,9 +97,13 @@ All tests use dynamic timestamps (`now - age_ms`), never hardcoded historical ti
 
 Workflow: `.github/workflows/test.yml` — `pytest` (Python 3.11, `pytest -v`), `relayer` (Node 20, `npm test` in `relayer/`) and `frontend` (Node 22, `npm run build` in `frontend/`; the job builds only and runs no tests). It triggers on pushes to `main` and on pull requests.
 
-The only recorded Actions run for this implementation is `b9f9634` (below). The `v2` branch has not been pushed, so there is no CI run for the v2 changes and every number below is a local run.
+The v2 work is pushed to `main`, so CI now runs on it. Green runs on 2026-11-28:
 
-- `b9f9634` — https://github.com/ThisisRmz13/agent-judge/actions/runs/34350684187 — `success` (historical, `main` line)
+- `8213455` — https://github.com/ThisisRmz13/agent-judge/actions/runs/46161679586 — `success`
+- `7cbbe24` — https://github.com/ThisisRmz13/agent-judge/actions/runs/46159066826 — `success`
+- `4d2438f` — https://github.com/ThisisRmz13/agent-judge/actions/runs/46158480442 — `success`
+
+Historical run on the pre-v2 line: `b9f9634` — https://github.com/ThisisRmz13/agent-judge/actions/runs/34350684187 — `success`.
 
 Current local verification (2026-11-28; relayer re-run 2026-11-26):
 
@@ -246,4 +250,4 @@ Instance C (`0x7B5a6c6Ae35A856751541ed2883fE0431A71B4AD`, live relayer) was depl
 
 ## Notes for the steward
 
-The code-level and documentation items listed above were updated for v2. Deployment, one task cycle and the cross-contract attestation are now verified on chain (see "On-chain evidence" above); the clock-skew path is not. The relayer is a multi-source aggregator: Kraken, Bybit and OKX are active and Bitstamp is enabled by `ENABLE_BITSTAMP="1"`, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds); the local runs are 68 Python tests, 51 relayer tests (re-run 2026-11-26) and 8 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
+The code-level and documentation items listed above were updated for v2. Deployment, one task cycle, the cross-contract attestation and the refund (on instance D) are now verified on chain (see "On-chain evidence" above); the clock-skew path is not. The production frontend runs at `https://agent-judge-v2.netlify.app` and creates tasks from live quotes. The relayer is a multi-source aggregator: Kraken, Bybit, OKX and Bitstamp are active, so the deployed Worker quotes four sources, and the contract enforces no source name — it requires the normalized pair, per-source freshness, at least two surviving sources and a spread within `max_spread_bps`. GitHub Actions provides the automated evidence (`pytest`, `relayer`, and a `frontend` job that only builds) and is green on the pushed `main`; the local runs are 68 Python tests, 51 relayer tests (re-run 2026-11-26) and 14 frontend tests, all passing. Freshness is judged per provider before the snapshot is compared, independently of the `fresh` flag, so forgeries such as `fresh=true + stale timestamp` and `age_ms=0 + stale timestamp` are dropped with a reason that carries the observed clock values.
