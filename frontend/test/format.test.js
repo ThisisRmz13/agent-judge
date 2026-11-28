@@ -10,7 +10,6 @@ import {
   mapContractError,
   checkReceiptExecution,
   parseQuote,
-  sparkPoints,
 } from '../src/format.js';
 
 test('parseGenToWei: converts valid integer and decimal strings', () => {
@@ -217,11 +216,4 @@ test('parseQuote: missing median_price_x1e6 returns null', () => {
 test('parseQuote: rounding carries into the whole part', () => {
   const json = { sufficient: true, median_price_x1e6: 1645999999 };
   assert.equal(parseQuote(json).price, '1646.00');
-});
-
-test('sparkPoints: draws a flat line, and nothing with <2 samples', () => {
-  assert.equal(sparkPoints([]), '');
-  assert.equal(sparkPoints([1645]), '');
-  assert.equal(sparkPoints([1645, 1645], 46, 16), '0.0,15.0 46.0,15.0');
-  assert.equal(sparkPoints([1, 2], 46, 16), '0.0,15.0 46.0,1.0');
 });

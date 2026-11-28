@@ -9,7 +9,6 @@ import {
   mapContractError,
   checkReceiptExecution,
   parseQuote,
-  sparkPoints,
 } from './format.js';
 import './styles.css';
 
@@ -22,7 +21,6 @@ const state = {
   lastDisputeHash: null,
   preDisputeAccepted: null,
   lastAutoPrice: null,   // last price written automatically; track to avoid overwriting manual input
-  priceHistory: [],      // last few live prices for the header sparkline
   priceTimer: null,
   activity: [],          // { id, type:'ok'|'err'|'info'|'pending', label, hash, time }
 };
@@ -32,23 +30,9 @@ let _activitySeq = 0;
 document.querySelector('#app').innerHTML = `
 <div class="wrap">
 
-  <!-- Ticker header -->
-  <header class="ticker-bar">
-    <div class="ticker-left">
-      <span class="brand">⚖ Agent Judge</span>
-      <span class="ticker-divider"></span>
-      <div class="price-strip" id="price_strip" aria-live="polite" aria-atomic="true">
-        <span class="price-dot" id="price_dot"></span>
-        <span class="pair-label" id="price_pair">ETHUSDC</span>
-        <span class="price-val mono" id="price_val">—</span>
-        <svg id="sparkline" class="sparkline" width="46" height="16" viewBox="0 0 46 16" aria-hidden="true">
-          <polyline id="sparkline_poly" fill="none" stroke="currentColor" stroke-width="1.5"
-                    stroke-linecap="round" stroke-linejoin="round" points="" />
-        </svg>
-        <span class="price-muted" id="price_meta"></span>
-      </div>
-    </div>
-    <div class="header-right">
+  <header class="mast">
+    <h1>Agent <em>Judge</em></h1>
+    <div class="mast-right">
       <span class="conn-badge" id="conn_badge">
         <span class="dot"></span>
         <span id="conn_text">Read-only</span>
@@ -57,59 +41,66 @@ document.querySelector('#app').innerHTML = `
     </div>
   </header>
 
-  <!-- Contract address bar -->
-  <div class="addr-bar">
+  <div class="addr">
     <label for="contract">Contract</label>
     <input id="contract" type="text" value="0xF09cB4747541eE06794EcADefa7de40f062e7C83"
            placeholder="0x… deployed contract address"
            aria-label="Contract address" />
-    <span class="net-pill">E · live</span>
+    <span class="live-pill">E · live</span>
   </div>
 
-  <div class="terminal-grid">
-  <section class="terminal-main">
+  <div class="price-line">
+    <div class="price-main">
+      <div class="pair" id="price_pair">ETHUSDC</div>
+      <div class="num">
+        <span class="price-dot" id="price_dot" aria-hidden="true"></span>
+        <span class="price-val mono" id="price_val">—</span>
+      </div>
+    </div>
+    <div class="meta" id="price_meta" aria-live="polite">Waiting for the first quote</div>
+  </div>
 
-  <!-- Stepper tabs -->
-  <nav class="stepper" role="tablist" aria-label="Steps">
-    <button class="step-btn active" id="tab0" role="tab" aria-selected="true"  aria-controls="panel0" data-panel="0">
-      <span class="step-num">1</span>Create
+  <nav class="dots" role="tablist" aria-label="Steps">
+    <button class="dot-step active" id="tab0" role="tab" aria-selected="true"  aria-controls="panel0" data-panel="0">
+      <span class="d"></span><span>Create</span>
     </button>
-    <button class="step-btn"        id="tab1" role="tab" aria-selected="false" aria-controls="panel1" data-panel="1">
-      <span class="step-num">2</span>Submit
+    <span class="dot-line" aria-hidden="true"></span>
+    <button class="dot-step" id="tab1" role="tab" aria-selected="false" aria-controls="panel1" data-panel="1">
+      <span class="d"></span><span>Submit</span>
     </button>
-    <button class="step-btn"        id="tab2" role="tab" aria-selected="false" aria-controls="panel2" data-panel="2">
-      <span class="step-num">3</span>Evaluate
+    <span class="dot-line" aria-hidden="true"></span>
+    <button class="dot-step" id="tab2" role="tab" aria-selected="false" aria-controls="panel2" data-panel="2">
+      <span class="d"></span><span>Evaluate</span>
     </button>
-    <button class="step-btn"        id="tab3" role="tab" aria-selected="false" aria-controls="panel3" data-panel="3">
-      <span class="step-num">4</span>Dispute
+    <span class="dot-line" aria-hidden="true"></span>
+    <button class="dot-step" id="tab3" role="tab" aria-selected="false" aria-controls="panel3" data-panel="3">
+      <span class="d"></span><span>Dispute</span>
     </button>
   </nav>
 
-  <!-- Panels container -->
-  <div class="panels">
+  <section class="sheet">
 
     <!-- ── Panel 0: Create task ── -->
     <div class="panel active" id="panel0" role="tabpanel" aria-labelledby="tab0">
+      <div class="eyebrow">Step 1 of 4</div>
+      <h2>Create a task</h2>
+      <p class="lede">Ask for a value, set a tolerance, and let the network agree on the result.</p>
 
       <div class="tx-banner" id="create_banner" role="status" aria-live="assertive">
         <span class="spinner"></span>
         <span id="create_banner_text"></span>
       </div>
 
-      <div class="grid2">
-        <div class="field">
-          <label for="prompt">Prompt</label>
-          <input id="prompt" type="text" value="ETH price" placeholder="e.g. ETH price" />
-        </div>
+      <div class="field">
+        <label for="prompt">Prompt</label>
+        <input id="prompt" type="text" value="ETH price" placeholder="e.g. ETH price" />
+      </div>
+
+      <div class="two">
         <div class="field">
           <label for="pair">Market pair</label>
           <input id="pair" type="text" value="ETHUSDC" placeholder="e.g. ETHUSDC" />
           <div class="hint" id="pair_hint"></div>
-        </div>
-        <div class="field">
-          <label for="reference">Reference value</label>
-          <input id="reference" type="text" class="mono" value="" placeholder="auto-filled from live price" />
-          <div class="hint" id="ref_hint"></div>
         </div>
         <div class="field">
           <label for="tolerance">Tolerance (bps)</label>
@@ -117,16 +108,30 @@ document.querySelector('#app').innerHTML = `
           <div class="hint" id="tol_hint"></div>
         </div>
       </div>
-      <button class="btn btn-primary" id="create">Create task →</button>
+
+      <div class="field">
+        <label for="reference">Reference value</label>
+        <input id="reference" type="text" class="mono" value="" placeholder="auto-filled from live price" />
+        <div class="hint" id="ref_hint">Filled from the live median. Edit it and we stop overwriting.</div>
+      </div>
+
+      <div class="action-row">
+        <button class="btn btn-primary" id="create">Create task</button>
+      </div>
     </div>
 
     <!-- ── Panel 1: Submit answer ── -->
     <div class="panel" id="panel1" role="tabpanel" aria-labelledby="tab1">
+      <div class="eyebrow">Step 2 of 4</div>
+      <h2>Submit an answer</h2>
+      <p class="lede">Any wallet can answer an open task. The value is compared against the live median.</p>
+
       <div class="tx-banner" id="submit_banner" role="status" aria-live="assertive">
         <span class="spinner"></span>
         <span id="submit_banner_text"></span>
       </div>
-      <div class="grid2">
+
+      <div class="two">
         <div class="field">
           <label for="task">Task ID</label>
           <input id="task" type="text" class="mono" value="task-0" placeholder="task-0" />
@@ -135,31 +140,40 @@ document.querySelector('#app').innerHTML = `
           <label for="agent">Agent label</label>
           <input id="agent" type="text" value="demo-agent" placeholder="demo-agent" />
         </div>
-        <div class="field col-span-2">
-          <label for="answer">Answer value</label>
-          <input id="answer" type="text" class="mono" value="" placeholder="auto-filled from live price" />
-        </div>
       </div>
-      <button class="btn btn-primary" id="submit">Submit answer →</button>
+
+      <div class="field">
+        <label for="answer">Answer value</label>
+        <input id="answer" type="text" class="mono" value="" placeholder="auto-filled from live price" />
+      </div>
+
+      <div class="action-row">
+        <button class="btn btn-primary" id="submit">Submit answer</button>
+      </div>
     </div>
 
     <!-- ── Panel 2: Evaluate & Inspect ── -->
     <div class="panel" id="panel2" role="tabpanel" aria-labelledby="tab2">
+      <div class="eyebrow">Step 3 of 4</div>
+      <h2>Evaluate</h2>
+      <p class="lede">The contract fetches the price itself, compares it to the answer, and stores the verdict.</p>
+
       <div class="tx-banner" id="eval_banner" role="status" aria-live="assertive">
         <span class="spinner"></span>
         <span id="eval_banner_text"></span>
       </div>
+
       <div class="field">
         <label for="task2">Task ID</label>
         <input id="task2" type="text" class="mono" value="task-0" placeholder="task-0" />
       </div>
-      <div class="btn-row" style="margin-bottom:10px;">
+
+      <div class="action-row">
         <button class="btn btn-primary"   id="evaluate">Evaluate</button>
-        <button class="btn btn-secondary" id="read">Read task</button>
-        <button class="btn btn-secondary" id="reputation">Reputation</button>
+        <button class="btn" id="read">Read task</button>
+        <button class="btn" id="reputation">Reputation</button>
       </div>
 
-      <!-- Verdict card -->
       <div class="verdict-card" id="verdict_card" aria-live="polite">
         <h3>Verdict</h3>
         <div id="verdict_details"></div>
@@ -170,15 +184,16 @@ document.querySelector('#app').innerHTML = `
 
     <!-- ── Panel 3: Dispute ── -->
     <div class="panel" id="panel3" role="tabpanel" aria-labelledby="tab3">
-      <p style="font-size:13px;color:var(--muted);margin:0 0 12px;">
-        Stake a GEN bond to dispute the verdict. If the dispute flips the verdict, the bond is
-        refunded (EVM transfer). If it does not flip, the bond is forfeited to the contract.
-      </p>
+      <div class="eyebrow">Step 4 of 4</div>
+      <h2>Dispute a verdict</h2>
+      <p class="lede">Stake a GEN bond. If the dispute flips the verdict you get it back; if not, the contract keeps it.</p>
+
       <div class="tx-banner" id="dispute_banner" role="status" aria-live="assertive">
         <span class="spinner"></span>
         <span id="dispute_banner_text"></span>
       </div>
-      <div class="grid2">
+
+      <div class="two">
         <div class="field">
           <label for="dispute_task">Task ID</label>
           <input id="dispute_task" type="text" class="mono" value="task-0" placeholder="task-0" />
@@ -188,34 +203,34 @@ document.querySelector('#app').innerHTML = `
           <input id="dispute_bond" type="text" class="mono" value="1" placeholder="GEN amount" />
         </div>
       </div>
-      <div class="hints-row" id="hints_row">
-        <span>Min bond: <strong id="min_bond_val">—</strong></span>
-        <span>Forfeited in contract: <strong id="forfeited_val">—</strong></span>
+
+      <div class="kv" id="hints_row">
+        <div>
+          <div class="k">Min bond</div>
+          <div class="v mono" id="min_bond_val">—</div>
+        </div>
+        <div>
+          <div class="k">Forfeited in contract</div>
+          <div class="v mono" id="forfeited_val">—</div>
+        </div>
       </div>
-      <div class="btn-row" style="margin-bottom:8px;">
-        <button class="btn btn-danger"    id="dispute_btn">Submit dispute →</button>
-        <button class="btn btn-secondary" id="check_dispute_btn" style="display:none;">Check status</button>
+
+      <div class="action-row">
+        <button class="btn btn-danger" id="dispute_btn">Submit dispute</button>
+        <button class="btn" id="check_dispute_btn" style="display:none;">Check status</button>
       </div>
       <div id="dispute_status" role="status" aria-live="polite"></div>
     </div>
 
-  </div><!-- /panels -->
   </section>
 
-  <aside class="activity-panel" aria-label="Live Activity">
-    <div class="activity-header">
-      <span>Live Activity</span>
-      <span class="price-muted">Click a row to inspect</span>
-    </div>
-    <ul class="activity-list" id="activity_list" aria-label="Transaction activity">
-      <li class="empty-state">
-        <div class="empty-icon">📋</div>
-        No activity yet. Create a task to get started.
-      </li>
+  <section class="history" aria-label="Live activity">
+    <h2>History</h2>
+    <ul class="rows" id="activity_list" aria-label="Transaction activity">
+      <li class="empty-state">No activity yet. Create a task to get started.</li>
     </ul>
-  </aside>
-  </div><!-- /terminal-grid -->
-</div><!-- /wrap -->
+  </section>
+</div>
 `;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -247,7 +262,7 @@ function switchTab(idx) {
     panel.classList.toggle('active', active);
   }
 }
-document.querySelectorAll('.step-btn').forEach((btn) => {
+document.querySelectorAll('.dot-step').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(Number(btn.dataset.panel)));
 });
 // Sync task id fields when switching panels
@@ -451,12 +466,6 @@ function setPriceDisplay(price, pair) {
   $('price_dot').className = 'price-dot';
 }
 
-/** Draw the last few prices as a header sparkline */
-function renderSparkline() {
-  const poly = $('sparkline_poly');
-  if (poly) poly.setAttribute('points', sparkPoints(state.priceHistory, 46, 16));
-}
-
 /** Fill reference & answer only if field is empty OR still shows last auto value */
 function autofillIfUntouched(fieldId, newPrice) {
   const el = $(fieldId);
@@ -481,9 +490,6 @@ async function refreshPrice() {
     }
     const { price } = parsed;
     setPriceDisplay(price, pair);
-    state.priceHistory.push(Number(price));
-    if (state.priceHistory.length > 7) state.priceHistory.shift();
-    renderSparkline();
     autofillIfUntouched('reference', price);
     autofillIfUntouched('answer', price);
     state.lastAutoPrice = price;
@@ -512,8 +518,6 @@ startPriceTimer();
 // Restart timer when pair changes
 $('pair').addEventListener('change', () => {
   state.lastAutoPrice = null;
-  state.priceHistory = [];
-  renderSparkline();
   startPriceTimer();
 });
 
