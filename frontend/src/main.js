@@ -24,7 +24,7 @@ app.innerHTML = `
     <header><h1>Agent Judge</h1><p>On-chain task evaluation with GenLayer consensus.</p></header>
     <section class="card">
       <h2>Connection</h2>
-      <input id="contract" value="0x621be84eB6B80BcDe099e2a9ddc9edF921bCF76E" placeholder="Deployed contract address" />
+      <input id="contract" value="0xF09cB4747541eE06794EcADefa7de40f062e7C83" placeholder="Deployed contract address" />
       <button id="connect">Connect wallet</button>
       <div id="account" class="muted">Disconnected</div>
     </section>
